@@ -1,4 +1,4 @@
-# tidypptsdm (Python) <img src="docs/assets/logo.svg" align="right" height="120" alt="logo" />
+# tidypptsdm (Python) <img src="docs/assets/logo.png" align="right" width="120" height="139" alt="logo" />
 
 [![tests](https://github.com/tony2015116/tidypptsdm-py/actions/workflows/tests.yml/badge.svg)](https://github.com/tony2015116/tidypptsdm-py/actions/workflows/tests.yml)
 [![docs](https://github.com/tony2015116/tidypptsdm-py/actions/workflows/docs.yml/badge.svg)](https://tony2015116.github.io/tidypptsdm-py/)
