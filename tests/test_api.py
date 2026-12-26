@@ -34,6 +34,35 @@ def test_read_folder_and_detect(tmp_path):
     assert int((~v["identified"]).sum()) == 51
 
 
+def test_station_day_downloaded_again_is_counted_once(tmp_path):
+    raw = tp.load_example("nedap")
+    raw = raw[raw["location"].astype(str) == "101"]
+    day = raw["visit_time"].astype(str).str[:10]
+    folder = tmp_path / "NonEmptyCSVs" / "101"
+    folder.mkdir(parents=True)
+    for d in ("2024-05-23", "2024-05-24", "2024-05-25"):
+        raw[day == d].to_csv(folder / f"location101_{d}data_2024-05-26download.csv", index=False)
+    once = tp.run_monitor(tp.read_station(tmp_path, verbose=0), days=3, verbose=0).stations
+    # the first download of the last day was made before the day was over
+    last = raw[day == "2024-05-25"]
+    last.head(50).to_csv(folder / "location101_2024-05-25data_2024-05-25download.csv", index=False)
+    last.to_csv(folder / "location101_2024-05-25data_2024-06-01download.csv", index=False)
+    d = tp.read_station(tmp_path, verbose=0)
+    assert d["source_file"].nunique() == 3
+    assert "location101_2024-05-25data_2024-06-01download.csv" in set(d["source_file"])
+    pd.testing.assert_frame_equal(tp.run_monitor(d, days=3, verbose=0).stations, once)
+
+
+def test_visit_in_two_overlapping_files_is_counted_once(tmp_path):
+    raw = tp.load_example("nedap").head(300)
+    raw.head(200).to_csv(tmp_path / "a.csv", index=False)
+    raw.tail(200).to_csv(tmp_path / "b.csv", index=False)
+    v = tp.prep_visits(tp.read_station(tmp_path, verbose=0), verbose=0)
+    whole = tp.prep_visits(raw, verbose=0)
+    assert len(v) == len(whole)
+    assert v["feed_intake"].sum() == whole["feed_intake"].sum()
+
+
 def test_format_file_and_chinese_headers(tmp_path):
     raw = tp.load_example("fire").rename(columns={
         "Tag": "耳标号", "Location": "站号", "Date": "日期", "Entry": "进站", "Exit": "出站",
