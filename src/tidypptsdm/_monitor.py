@@ -276,14 +276,29 @@ HOUSE_COLS = ["house", "date", "n_stations", "n_pigs", "n_visits", "feed_kg",
               "feed_per_pig_kg", "weight_kg"]
 
 
-def _house_table(v: pd.DataFrame, win: Window, house_width: int) -> pd.DataFrame:
+def _house_of(location: pd.Series, house_width: int | None, station_width: int) -> pd.Series:
+    """The house in a station ID: all but the last ``station_width`` characters ("1201" is
+    station 01 of house 12), or the first ``house_width`` when that is given. IDs with no
+    house in them are together in house "-"."""
+    if house_width is not None:
+        return location.str[:house_width]
+    return location.str[:-station_width].str.rstrip("-_./ ").replace("", "-")
+
+
+def _check_house(house_width, station_width) -> tuple[int | None, int]:
+    if house_width is not None:
+        house_width = _check_whole(house_width, "house_width")
+    return house_width, _check_whole(station_width, "station_width")
+
+
+def _house_table(v: pd.DataFrame, win: Window, house_width: int | None, station_width: int) -> pd.DataFrame:
     locs = _active_locations(v, win.start, win.end)
     st = pd.DataFrame({"location": locs})
-    st["house"] = st["location"].str[:house_width]
+    st["house"] = _house_of(st["location"], house_width, station_width)
     n_st = st.groupby("house").size()
     w = _window_visits(v, win)
     w = w[w["location"].isin(locs)].copy()
-    w["house"] = w["location"].str[:house_width]
+    w["house"] = _house_of(w["location"], house_width, station_width)
     grid = _grid(house=natural_order(st["house"]), date=win.dates)
     if len(w):
         g = w.assign(feed_id=w["feed_intake"].where(w["identified"], 0.0),
@@ -558,11 +573,11 @@ class Monitor:
         return "\n".join(out)
 
 
-def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
+def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = None,
                 low_feed_kg: float = 0.5, max_unidentified_pct: float = 5,
                 max_feed_drop_pct: float = 30, iqr_k: float = 1.5,
                 station: str | None = None, time_zone: str = "local",
-                verbose: int = 1) -> Monitor:
+                verbose: int = 1, station_width: int = 2) -> Monitor:
     """Monitor the stations over the last days.
 
     Prepare the visits once, compute the daily tables of the monitoring
@@ -579,7 +594,8 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
             Default ``None``: the last day in the data, or yesterday when the
             last day is today (an export taken during the day is incomplete).
         house_width: Number of leading characters of the station ID that
-            name its house, e.g. 1 for station ``"203"`` in house ``"2"``.
+            name its house. Default ``None``: the house follows from
+            ``station_width``.
         low_feed_kg: A pig that ate less than this on a day (kg) is
             ``"low_feed"``. Default 0.5.
         max_unidentified_pct: Alert when more than this percentage of the
@@ -596,6 +612,9 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
             the days are counted. ``"local"`` (default): the time zone of this
             computer; or a name such as ``"Asia/Shanghai"``.
         verbose: 0 (silent), 1 (summary) or 2 (details).
+        station_width: Number of last characters of the station ID that number
+            the station within its house; what comes before is the house.
+            Default 2: ``"203"`` is in house ``"2"``, ``"1201"`` in ``"12"``.
 
     Returns:
         A [Monitor][tidypptsdm.Monitor] with the tables ``stations``,
@@ -616,7 +635,7 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
     ``station_down`` alert covers them.
     """
     with local_verbose(verbose):
-        house_width = _check_whole(house_width, "house_width")
+        house_width, station_width = _check_house(house_width, station_width)
         low_feed_kg = _check_number(low_feed_kg, "low_feed_kg")
         max_unidentified_pct = _check_number(max_unidentified_pct, "max_unidentified_pct")
         max_feed_drop_pct = _check_number(max_feed_drop_pct, "max_feed_drop_pct")
@@ -630,7 +649,7 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
         if len(w) == 0:
             msg(f"No visits between {_fmt_date(win.start)} and {_fmt_date(win.end)}.", "warning")
         stations = _station_table(v, win, iqr_k)
-        houses = _house_table(v, win, house_width)
+        houses = _house_table(v, win, house_width, station_width)
         pigs = _pig_table(v, win, low_feed_kg)
         pig_sum = _pig_summary(pigs, win.end)
         hours = _hour_table(v, win.end)
@@ -638,7 +657,7 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int = 1,
                               max_unidentified_pct, max_feed_drop_pct)
         mon = Monitor(stations, houses, pigs, pig_sum, hours, alerts, w.reset_index(drop=True), dict(
             station=st_type, days=win.days, start_date=win.start, end_date=win.end,
-            house_width=house_width, low_feed_kg=low_feed_kg,
+            house_width=house_width, station_width=station_width, low_feed_kg=low_feed_kg,
             max_unidentified_pct=max_unidentified_pct, max_feed_drop_pct=max_feed_drop_pct,
             iqr_k=iqr_k, created=pd.Timestamp.now(),
             data_last_date=v["date"].max(), stale_note=_stale_note(v, end_date)))
@@ -682,18 +701,19 @@ def monitor_stations(data, days: int = 7, end_date=None, iqr_k: float = 1.5,
         return _station_table(v, monitor_window(v, days, end_date), iqr_k)
 
 
-def monitor_houses(data, days: int = 7, end_date=None, house_width: int = 1,
-                   station: str | None = None, verbose: int = 1) -> pd.DataFrame:
+def monitor_houses(data, days: int = 7, end_date=None, house_width: int | None = None,
+                   station: str | None = None, verbose: int = 1, station_width: int = 2) -> pd.DataFrame:
     """Daily table per house.
 
-    Stations are grouped by the first ``house_width`` characters of their
-    ID. One row per ``house`` and ``date``: ``n_stations``, ``n_pigs``,
+    The house of a station is its ID without the last ``station_width``
+    characters, or the first ``house_width`` characters when given (see
+    [run_monitor()][tidypptsdm.run_monitor]). One row per ``house`` and ``date``: ``n_stations``, ``n_pigs``,
     ``n_visits``, ``feed_kg``, ``feed_per_pig_kg`` and ``weight_kg``.
     """
     with local_verbose(verbose):
-        house_width = _check_whole(house_width, "house_width")
+        house_width, station_width = _check_house(house_width, station_width)
         v = as_visits(data, station, verbose)
-        return _house_table(v, monitor_window(v, days, end_date), house_width)
+        return _house_table(v, monitor_window(v, days, end_date), house_width, station_width)
 
 
 def monitor_pigs(data, days: int = 7, end_date=None, low_feed_kg: float = 0.5,

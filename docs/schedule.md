@@ -8,7 +8,7 @@
 ## Windows
 
 ```bash
-tidypptsdm schedule D:/nedap/exports --out D:/nedap/monitor --time 07:30 --days 7 --house-width 1
+tidypptsdm schedule D:/nedap/exports --out D:/nedap/monitor --time 07:30 --days 7 --station-width 2
 ```
 
 或在 Python 中：

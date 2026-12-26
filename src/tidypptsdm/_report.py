@@ -260,14 +260,15 @@ def _monitor_html(mon: Monitor, locs: list[str], files: dict, title: str) -> str
              + _card("Alerts", len(a), f"{int((a['level'] == 'danger').sum())} danger &middot; "
                      f"{int((a['level'] == 'warning').sum())} warning")
              + "</div>")
-    hw = s["house_width"]
+    hw, sw = s["house_width"], s["station_width"]
     settings = {
         "Window": f"{_fmt_date(s['start_date'])} to {_fmt_date(end)} ({s['days']} days)",
         "Low feed": f"below {s['low_feed_kg']:g} kg per day",
         "Unidentified visits": f"alert above {s['max_unidentified_pct']:g}%",
         "Feed drop": f"alert more than {s['max_feed_drop_pct']:g}% below the mean of the earlier days",
         "Weight outliers": f"Tukey fences, k = {s['iqr_k']:g}",
-        "House": f"first {hw} character{'s' if hw > 1 else ''} of the station ID",
+        "House": f"first {hw} character{'s' if hw > 1 else ''} of the station ID" if hw else
+                 f"station ID without its last {sw} character{'s' if sw > 1 else ''}",
         "Package": f"tidypptsdm {__version__} (Python)",
     }
     settings_html = ('<dl class="settings">'

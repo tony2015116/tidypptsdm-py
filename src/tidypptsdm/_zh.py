@@ -150,7 +150,7 @@ def _rule(text: str, width: int = 60) -> str:
 
 # ---- the messages of the package in Chinese ---------------------------------------------------
 
-ARG_LABEL = {"days": "监控天数", "house_width": "栋号位数", "low_feed_kg": "低采食阈值",
+ARG_LABEL = {"days": "监控天数", "house_width": "栋号位数", "station_width": "站号位数", "low_feed_kg": "低采食阈值",
              "max_unidentified_pct": "未识别报警", "max_feed_drop_pct": "采食下降报警",
              "iqr_k": "体重异常值系数", "end_date": "截止日期"}
 
@@ -198,7 +198,7 @@ NOTES = [
      "导出文件里的时间带时区标记（{tz}），已换算成{to_zh}后按天统计"),
     (r"(?P<n>[\d,]+) rows without entry time dropped", "删除了 {n} 行没有进站时间的记录"),
     (r"(?P<n>[\d,]+) older downloads? of the same station and day left out",
-     "有 {n} 个文件是同一栋号同一天较早下载的，只用最新下载的一份"),
+     "有 {n} 个文件是同一测定站同一天较早下载的，只用最新下载的一份"),
     (r"(?P<n>[\d,]+) duplicated rows dropped", "删除了 {n} 行完全重复的记录"),
     (r"(?P<n>[\d,]+) pigs? seen at several stations: (?P<a>\d+) moved between stations, (?P<b>\d+) "
      r"with misreads \((?P<c>\d+) visits kept as unidentified\)",

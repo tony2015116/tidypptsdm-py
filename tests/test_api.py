@@ -295,3 +295,20 @@ def test_long_pig_ids_fit_in_the_plots():
         if kind == "intake":   # the legend does not overlap the bars
             leg = fig.legends[0].get_window_extent(renderer=r)
             assert all(leg.x0 >= ax.get_window_extent(renderer=r).x1 for ax in fig.axes)
+
+
+def test_house_of_a_station():
+    raw = tp.load_example("nedap")
+    names = {"101": "1201", "102": "201"}
+    raw["location"] = raw["location"].astype(str).map(names)
+
+    def houses(**args):
+        return tp.monitor_houses(raw, days=2, verbose=0, **args)["house"].unique().tolist()
+
+    assert houses() == ["2", "12"]                       # the last 2 characters number the station
+    assert houses(station_width=1) == ["20", "120"]
+    assert houses(house_width=1) == ["1", "2"]           # as in the R package
+    raw["location"] = raw["location"].map({"1201": "12-01", "201": "7"})
+    assert sorted(houses()) == ["-", "12"]               # separator dropped; "7" names no house
+    with pytest.raises(tp.Abort, match="station_width"):
+        houses(station_width=0)

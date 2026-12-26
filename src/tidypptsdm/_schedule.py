@@ -15,7 +15,7 @@ from ._report import write_monitor_report
 from ._tables import write_monitor_tables
 
 APP_ARGS = ("pig_drop_pct",)   # settings of the desktop app (its scheduled task) only
-MONITOR_ARGS = ("days", "end_date", "house_width", "low_feed_kg", "max_unidentified_pct",
+MONITOR_ARGS = ("days", "end_date", "house_width", "station_width", "low_feed_kg", "max_unidentified_pct",
                 "max_feed_drop_pct", "iqr_k", "station", "time_zone")
 
 
@@ -37,7 +37,7 @@ def monitor_to_folder(data, out_dir, format: str = "xlsx", open: bool = False,
             [write_monitor_report()][tidypptsdm.write_monitor_report].
         verbose: 0 (silent), 1 or 2.
         **monitor_args: Arguments of ``run_monitor()`` such as ``days``,
-            ``house_width`` or ``low_feed_kg``.
+            ``station_width`` or ``low_feed_kg``.
 
     Returns:
         A dict with ``monitor``, ``folder``, ``report`` and ``tables``.
@@ -99,7 +99,7 @@ def schedule_monitor(folder, out_dir, time: str = "07:30", taskname: str = "tidy
             With ``False`` only the script is written.
         verbose: 0 (silent) or 1.
         **monitor_args: Arguments of ``run_monitor()`` such as ``days``,
-            ``house_width`` or ``low_feed_kg``.
+            ``station_width`` or ``low_feed_kg``.
 
     Returns:
         The path of the script (``.bat`` on Windows, ``.sh`` otherwise).

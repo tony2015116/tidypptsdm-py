@@ -17,8 +17,11 @@ def _add_monitor_args(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("monitor settings")
     g.add_argument("--days", type=int, default=7, help="days in the window (default 7)")
     g.add_argument("--end-date", default=None, help="last day, YYYY-MM-DD (default: last full day)")
-    g.add_argument("--house-width", type=int, default=1,
-                   help="leading characters of the station ID that name the house (default 1)")
+    g.add_argument("--house-width", type=int, default=None,
+                   help="leading characters of the station ID that name the house (default: see --station-width)")
+    g.add_argument("--station-width", type=int, default=2,
+                   help="last characters of the station ID that number the station; the house is what "
+                        "comes before, e.g. 1201 is station 01 of house 12 (default 2)")
     g.add_argument("--low-feed-kg", type=float, default=0.5, help="low feed intake per day, kg (default 0.5)")
     g.add_argument("--max-unidentified-pct", type=float, default=5,
                    help="alert above this %% of unidentified visits (default 5)")
@@ -32,7 +35,7 @@ def _add_monitor_args(p: argparse.ArgumentParser) -> None:
 
 
 def _monitor_kwargs(a: argparse.Namespace) -> dict:
-    return dict(days=a.days, end_date=a.end_date, house_width=a.house_width, low_feed_kg=a.low_feed_kg,
+    return dict(days=a.days, end_date=a.end_date, house_width=a.house_width, station_width=a.station_width, low_feed_kg=a.low_feed_kg,
                 max_unidentified_pct=a.max_unidentified_pct, max_feed_drop_pct=a.max_feed_drop_pct,
                 iqr_k=a.iqr_k, station=a.station, time_zone=a.time_zone)
 
