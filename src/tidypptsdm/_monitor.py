@@ -667,6 +667,19 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
         return mon
 
 
+def _pick_locations(mon: Monitor, locations) -> list[str]:
+    all_locs = natural_order(mon.stations["location"])
+    if locations is None:
+        return all_locs
+    if isinstance(locations, (str, int)):
+        locations = [locations]
+    locations = [str(l) for l in locations]
+    bad = [l for l in locations if l not in all_locs]
+    if bad:
+        raise Abort(f"Unknown station(s): {bad}. Stations: {all_locs}.")
+    return [l for l in all_locs if l in locations]
+
+
 def _stale_note(v: pd.DataFrame, end_date) -> str:
     """A note when the data stop before yesterday (old data, or the exports
     stopped). Empty when the data are up to date or a past end_date was asked."""

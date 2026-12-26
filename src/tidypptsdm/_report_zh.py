@@ -1,7 +1,7 @@
 """The HTML report of the desktop app, in Chinese, with a to-do list first.
 
 Same layout as the report of the package (one page per station, arrow keys,
-pig search), but the pages, the plots and the alerts are in Chinese, and the
+pig search), but the pages, the charts and the alerts are in Chinese, and the
 alerts are those of the app (see ``_watch``)."""
 
 from __future__ import annotations
@@ -9,14 +9,13 @@ from __future__ import annotations
 import json
 from importlib import resources
 from pathlib import Path
-from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
 
-from ._monitor import Monitor, _fmt_date
-from ._plots import _pick_locations
-from ._report import _draw_all, _esc, _link, _n_workers, _num, _table
+from ._charts import chart_box, chart_script
+from ._monitor import Monitor, _fmt_date, _pick_locations
+from ._report import _esc, _link, _num, _table
 from ._version import __version__
 from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new
 
@@ -138,7 +137,7 @@ def title_zh(mon: Monitor) -> str:
     return f"{str(s['station']).upper()} 测定站监控：{_fmt_date(s['start_date'])} 至 {_fmt_date(s['end_date'])}"
 
 
-def _html(mon: Monitor, w: Watch, locs: list[str], files: dict, looked_back: bool) -> str:
+def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
     s = mon.settings
     end = s["end_date"]
     d_end = _fmt_date(end)
@@ -214,12 +213,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], files: dict, looked_back: boo
                 + "<h2>设置</h2>" + settings_html + "</section>")
 
     def fig(loc: str, kind: str, cap: str) -> str:
-        f = files.get((loc, kind))
-        if not f:
-            return ""
-        src = "img/" + quote(f)
-        return (f'<figure><a href="{src}" target="_blank" title="打开原图">'
-                f'<img loading="lazy" src="{src}" alt="{_esc(cap)}"></a><figcaption>{cap}</figcaption></figure>')
+        return f"<figure>{chart_box(loc, kind)}<figcaption>{cap}</figcaption></figure>"
 
     pages = []
     for l in locs:
@@ -254,26 +248,16 @@ def _html(mon: Monitor, w: Watch, locs: list[str], files: dict, looked_back: boo
                          ensure_ascii=False)
     tpl = (resources.files("tidypptsdm") / "templates" / "report_zh.html").read_text(encoding="utf-8")
     repl = {"{{TITLE}}": _esc(title_zh(mon)), "{{NAV}}": nav, "{{PAGES}}": "\n".join([overview] + pages),
-            "{{PIGS}}": pig_map, "{{DATE}}": pd.Timestamp.today().strftime("%Y-%m-%d")}
+            "{{PIGS}}": pig_map, "{{CHARTS}}": chart_script(mon, locs), "{{DATE}}": pd.Timestamp.today().strftime("%Y-%m-%d")}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
     return tpl
 
 
-def write_report_zh(mon: Monitor, w: Watch, path, workers: int | None = None, progress=None,
-                    dpi: int = 150, looked_back: bool = False) -> Path:
-    """Write ``index.html`` and ``img/`` into ``path``. ``progress(done, total)``."""
+def write_report_zh(mon: Monitor, w: Watch, path, looked_back: bool = False) -> Path:
+    """Write ``index.html`` into ``path``: one file, with the charts in it."""
     path = Path(path)
-    locs = _pick_locations(mon, None)
-    img = path / "img"
-    img.mkdir(parents=True, exist_ok=True)
-
-    def show(n: int) -> None:
-        if progress is not None:
-            progress(n, len(locs))
-
-    rows = _draw_all(mon, locs, img, dpi, _n_workers(workers, len(locs)), show, zh=True)
-    files = {(l, t): f for l, t, f, ok in rows if ok}
+    path.mkdir(parents=True, exist_ok=True)
     out = path / "index.html"
-    out.write_text(_html(mon, w, locs, files, looked_back), encoding="utf-8")
+    out.write_text(_html(mon, w, _pick_locations(mon, None), looked_back), encoding="utf-8")
     return out

@@ -11,7 +11,7 @@
 @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --panel:#1c2027; --ink:#e7eaf0;
   --muted:#98a2b3; --line:#2e343d; --accent:#6cb4f5; --accent-soft:#1d3247; --ok:#5fcf93;
   --ok-soft:#183427; --warn:#f2b45c; --warn-soft:#3a2c17; --bad:#f5877d; --bad-soft:#3d1f1d;
-  --hit:#4a4214; } figure img { background:#fff; } }
+  --hit:#4a4214; } }
 * { box-sizing:border-box; }
 html, body { margin:0; background:var(--bg); color:var(--ink);
   font:15px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
@@ -51,7 +51,12 @@ h1 { font-size:24px; margin:0 0 4px; } h2 { font-size:17px; margin:28px 0 10px; 
   background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
 .settings dt { color:var(--muted); } .settings dd { margin:0; }
 figure { margin:16px 0; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px; }
-figure img { display:block; width:100%; height:auto; border-radius:4px; }
+.chart { position:relative; min-height:200px; }
+.chart svg { display:block; width:100%; height:auto; border-radius:4px; }
+.chart .save { position:absolute; top:8px; right:8px; font-size:13px; background:#fff; color:#1d2330;
+  border-color:#e3e6eb; opacity:0; transition:opacity .15s; }
+.chart:hover .save, .chart .save:focus { opacity:1; }
+@media (hover: none) { .chart .save { opacity:1; } }
 figcaption { color:var(--muted); font-size:13px; margin-top:6px; }
 .scroll { overflow-x:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
 table.pigs { border-collapse:collapse; width:100%; font-size:14px; }
@@ -82,7 +87,7 @@ kbd { border:1px solid var(--line); border-radius:4px; padding:0 5px; font-size:
     box-shadow:0 0 20px rgba(0,0,0,.2); } nav.open { display:block; } main { padding:16px; }
 }
 @media print {
-  header, nav, .keys { display:none !important; } .page { display:block !important; page-break-after:always; }
+  header, nav, .keys, .chart .save { display:none !important; } .page { display:block !important; page-break-after:always; }
   main { padding:0; max-width:none; } body { background:#fff; }
 }
 </style>
@@ -175,6 +180,9 @@ kbd { border:1px solid var(--line); border-radius:4px; padding:0 5px; font-size:
   window.addEventListener("hashchange", fromHash);
   fromHash();
 })();
+</script>
+<script>
+{{CHARTS}}
 </script>
 </body>
 </html>

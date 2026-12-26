@@ -128,7 +128,7 @@ def test_run_writes_the_cache_and_says_the_same(tmp_path, days):
     lines = []
     for _ in range(2):
         sink = ListSink()
-        assert run_zh(raw, out, sink, days=5, format="csv", workers=1)
+        assert run_zh(raw, out, sink, days=5, format="csv")
         lines.append([t.split(" · ")[0] for t, _ in sink.lines if t[:1] in "①②③④⑤"])
     assert lines[0] == lines[1] and len(lines[0]) == 5
     assert (out / ".cache" / "index.npz").exists()
