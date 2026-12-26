@@ -61,7 +61,8 @@ def prep_visits(data: pd.DataFrame, station: str | None = None, format=None,
         one row per pig with its station history.
 
     Body weights of 0 or below mean no weight was recorded. Rows without an
-    entry time and exact duplicates are dropped.
+    entry time and exact duplicates are dropped; a visit that is in two files
+    (overlapping exports) is counted once.
     """
     with local_verbose(verbose):
         if not isinstance(data, pd.DataFrame):
@@ -106,7 +107,8 @@ def prep_visits(data: pd.DataFrame, station: str | None = None, format=None,
         dt = dt[dt["entry_time"].notna()]
 
         n_before = len(dt)
-        dt = dt.drop_duplicates().reset_index(drop=True)
+        # the same visit in two files (e.g. overlapping exports) is a duplicate too
+        dt = dt.drop_duplicates(subset=[c for c in dt.columns if c != "source_file"]).reset_index(drop=True)
         n_dup = n_before - len(dt)
 
         n_unid = int((~dt["identified"]).sum())

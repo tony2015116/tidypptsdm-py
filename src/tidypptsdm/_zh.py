@@ -197,6 +197,8 @@ NOTES = [
     (r"Visit times with time zone (?P<tz>\S+) converted to (?P<to>.+?)(?: \(the time zone of this computer\))?$",
      "导出文件里的时间带时区标记（{tz}），已换算成{to_zh}后按天统计"),
     (r"(?P<n>[\d,]+) rows without entry time dropped", "删除了 {n} 行没有进站时间的记录"),
+    (r"(?P<n>[\d,]+) older downloads? of the same station and day left out",
+     "有 {n} 个文件是同一栋号同一天较早下载的，只用最新下载的一份"),
     (r"(?P<n>[\d,]+) duplicated rows dropped", "删除了 {n} 行完全重复的记录"),
     (r"(?P<n>[\d,]+) pigs? seen at several stations: (?P<a>\d+) moved between stations, (?P<b>\d+) "
      r"with misreads \((?P<c>\d+) visits kept as unidentified\)",

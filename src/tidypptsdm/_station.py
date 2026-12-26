@@ -452,6 +452,27 @@ def apply_format(dt: pd.DataFrame, fmt: pd.DataFrame, station: str, source: str 
 
 # ---- reading files -------------------------------------------------------------------
 
+# Files written by tidypptsdd: location<station>_<day>data_<download date>download.csv
+DOWNLOAD_NAME = re.compile(r"(location.+_\d{4}-\d{2}-\d{2}data)_(\d{4}-\d{2}-\d{2})download\.csv", re.IGNORECASE)
+
+
+def newest_downloads(files: list[Path]) -> list[Path]:
+    """Without the older downloads of a station and day that was downloaded again on a
+    later date (tidypptsdd then keeps both files). Other files are kept as they are."""
+    newest: dict[tuple, tuple[str, Path]] = {}
+    for f in files:
+        m = DOWNLOAD_NAME.fullmatch(f.name)
+        if m:
+            key = (f.parent, m[1].lower())
+            if key not in newest or m[2] > newest[key][0]:
+                newest[key] = (m[2], f)
+    keep = {f for _, f in newest.values()}
+    out = [f for f in files if f in keep or not DOWNLOAD_NAME.fullmatch(f.name)]
+    if len(out) < len(files):
+        msg(f"{plural(len(files) - len(out), 'older download')} of the same station and day left out", "info")
+    return out
+
+
 def resolve_files(files, pattern: str = DEFAULT_PATTERN) -> list[Path]:
     if isinstance(files, (str, os.PathLike)):
         files = [files]
@@ -464,7 +485,7 @@ def resolve_files(files, pattern: str = DEFAULT_PATTERN) -> list[Path]:
         found = sorted(p for p in folder.rglob("*") if p.is_file() and rx.search(p.name))
         if not found:
             raise Abort(f"No files matching {pattern!r} in {folder}.")
-        return found
+        return newest_downloads(found)
     missing = [str(f) for f in files if not f.exists()]
     if missing:
         raise Abort(f"File(s) not found: {missing}.")
@@ -472,7 +493,7 @@ def resolve_files(files, pattern: str = DEFAULT_PATTERN) -> list[Path]:
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         raise Abort(f"File names must be unique: {dup}.")
-    return files
+    return newest_downloads(files)
 
 
 def _sniff_sep(path: Path) -> str:
@@ -510,7 +531,8 @@ def read_station(files, station: str | None = None, format=None,
     Args:
         files: A folder (all files matching ``pattern``, also in subfolders)
             or one or more file paths. CSV and TXT (separator detected) and
-            Excel ``.xlsx`` files are read.
+            Excel ``.xlsx`` files are read. Of a station and day that
+            tidypptsdd downloaded more than once, only the newest file is read.
         station: ``"nedap"``, ``"fire"`` or ``None`` to detect the type from
             the column names of the first file.
         format: ``None`` for the built-in format, or a station format: the
