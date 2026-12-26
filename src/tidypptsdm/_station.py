@@ -523,6 +523,89 @@ def read_raw_file(path: Path, sheet=0) -> pd.DataFrame:
     raise Abort(f"Cannot read {path.name}: {last}")
 
 
+BATCH_FILES = 500
+_NEDAP_TIME = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
+
+
+def read_standard(paths: list[Path], station: str, fmt: pd.DataFrame | None = None, sheet=0,
+                  time_zone: str = "local") -> list[pd.DataFrame]:
+    """The files as standard tables with ``source_file``, in the order of the files.
+
+    tidypptsdd leaves one small file per station and day, thousands in a year.
+    With the built-in format (``fmt=None``) NEDAP files with the same header are
+    parsed together, many times faster than one by one. Files that are not plain
+    exports are read one by one; the result is the same.
+    """
+    parts: list[pd.DataFrame] = []
+
+    def one_by_one(files: list[Path]) -> None:
+        f = builtin_format(station) if fmt is None else fmt
+        for p in files:
+            t = read_raw_file(p, sheet)
+            msg(f"{p.name}: {len(t):,} rows, {t.shape[1]} columns", "info", level=2)
+            std = apply_format(t, f, station, source=p.name, time_zone=time_zone)
+            std["source_file"] = p.name
+            parts.append(std)
+
+    if fmt is not None or station != "nedap":
+        one_by_one(paths)
+        return parts
+    batch: list[tuple[Path, bytes]] = []
+    header = None
+
+    def flush() -> None:
+        if batch:
+            together = _read_together(header, batch, time_zone) if len(batch) > 1 else None
+            if together is None:
+                one_by_one([p for p, _ in batch])
+            else:
+                parts.append(together)
+            batch.clear()
+
+    for p in paths:
+        head = body = None
+        if p.suffix.lower() in (".csv", ".txt"):
+            head, _, body = p.read_bytes().removeprefix(b"\xef\xbb\xbf").partition(b"\n")
+            head = head.rstrip(b"\r")
+        if head != header or len(batch) >= BATCH_FILES:
+            flush()
+            header = head
+        if head is None:
+            one_by_one([p])
+        else:
+            batch.append((p, body))
+    flush()
+    return parts
+
+
+def _read_together(header: bytes, batch: list[tuple[Path, bytes]], time_zone) -> pd.DataFrame | None:
+    """NEDAP files with one header as one standard table, or None when any of them
+    needs the careful reading of one file at a time."""
+    if any(b'"' in body for _, body in batch):   # a quoted value can hold a line break
+        return None
+    bodies = [body if body.endswith(b"\n") or not body else body + b"\n" for _, body in batch]
+    try:
+        t = pd.read_csv(io.BytesIO(header + b"\n" + b"".join(bodies)), sep=_sniff_sep(batch[0][0]),
+                        dtype=str, encoding="utf-8", keep_default_na=True, skipinitialspace=True)
+        n = [body.count(b"\n") for body in bodies]
+        fmt = builtin_format("nedap")
+        time = resolve_spec(fmt.loc[fmt["field"] == "entry_time", "column"].iloc[0], list(t.columns))
+        # one unambiguous time format; an index would mean lines longer than the header
+        if sum(n) != len(t) or not isinstance(t.index, pd.RangeIndex) or time is None \
+                or not t[time[0]].str.fullmatch(_NEDAP_TIME).eq(True).all():
+            return None
+        fmt.loc[fmt["field"] == "weight", "unit"] = "kg"   # as recorded; the unit is found per file below
+        out = apply_format(t, fmt, "nedap", time_zone=time_zone)
+    except (ValueError, UnicodeDecodeError):   # also Abort and parser errors: read singly, for the message
+        return None
+    file = np.repeat(np.arange(len(batch)), n)
+    w = out["weight"]
+    grams = ~(w.where(w > 0).groupby(file).median() < 1000).reindex(range(len(batch)), fill_value=False)
+    out["weight"] = w.where(~grams.to_numpy()[file], w / 1000)
+    out["source_file"] = np.array([p.name for p, _ in batch], dtype=object)[file]
+    return out
+
+
 def read_station(files, station: str | None = None, format=None,
                  pattern: str = DEFAULT_PATTERN, sheet=0, time_zone: str = "local",
                  verbose: int = 1) -> pd.DataFrame:
@@ -561,23 +644,13 @@ def read_station(files, station: str | None = None, format=None,
         if format is not None and station is None:
             raise Abort("Set `station` when `format` is given.")
         msg(f"Reading {plural(len(paths), 'file')}", "h1")
-        tables = {}
-        for p in paths:
-            t = read_raw_file(p, sheet)
-            msg(f"{p.name}: {len(t):,} rows, {t.shape[1]} columns", "info", level=2)
-            tables[p.name] = t
         if station is None:
-            station = detect_station(next(iter(tables.values())))
+            station = detect_station(read_raw_file(paths[0], sheet))
             msg(f"Detected station type '{station}'", "info")
-        fmt = as_station_format(format, station) if format is not None else builtin_format(station)
+        fmt = as_station_format(format, station) if format is not None else None
         resolve_time_zone(time_zone)
         TZ_NOTES.clear()
-        parts = []
-        for name, t in tables.items():
-            std = apply_format(t, fmt, station, source=name, time_zone=time_zone)
-            std["source_file"] = name
-            parts.append(std)
-        out = pd.concat(parts, ignore_index=True)
+        out = pd.concat(read_standard(paths, station, fmt, sheet, time_zone), ignore_index=True)
         for note in sorted(TZ_NOTES):
             msg(note, "info")
         out.attrs["station"] = station

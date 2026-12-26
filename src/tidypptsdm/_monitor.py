@@ -370,23 +370,17 @@ SUMMARY_COLS = ["location", "responder", "days", "no_visit_days", "low_feed_days
 def _pig_summary(pigs: pd.DataFrame, end: pd.Timestamp) -> pd.DataFrame:
     if len(pigs) == 0:
         return pd.DataFrame({c: pd.Series(dtype=object) for c in SUMMARY_COLS})
-    rows = []
-    for (loc, resp), g in pigs.groupby(["location", "responder"], sort=False):
-        last = g[g["date"] == end]
-        seen = g.loc[g["n_visits"] > 0, "date"]
-        wts = g["weight_kg"].dropna()
-        rows.append({
-            "location": loc, "responder": resp, "days": len(g),
-            "no_visit_days": int((g["status"] == "no_visit").sum()),
-            "low_feed_days": int((g["status"] == "low_feed").sum()),
-            "mean_feed_kg": g["feed_kg"].mean(),
-            "last_feed_kg": last["feed_kg"].iloc[0] if len(last) else np.nan,
-            "last_visits": last["n_visits"].iloc[0] if len(last) else np.nan,
-            "last_weight_kg": wts.iloc[-1] if len(wts) else np.nan,
-            "days_since_visit": (end - seen.max()).days if len(seen) else np.nan,
-            "status": last["status"].iloc[0] if len(last) else None,
-        })
-    res = pd.DataFrame(rows, columns=SUMMARY_COLS)
+    pig = ["location", "responder"]
+    g = pigs.assign(no=pigs["status"] == "no_visit", low=pigs["status"] == "low_feed").groupby(pig, sort=False)
+    last = pigs[pigs["date"] == end].set_index(pig)
+    res = pd.DataFrame({"days": g.size(), "no_visit_days": g["no"].sum(), "low_feed_days": g["low"].sum(),
+                        "mean_feed_kg": g["feed_kg"].mean()})
+    res["last_feed_kg"] = last["feed_kg"]
+    res["last_visits"] = last["n_visits"]
+    res["last_weight_kg"] = g["weight_kg"].last()      # the last day with a weight
+    res["days_since_visit"] = (end - pigs[pigs["n_visits"] > 0].groupby(pig)["date"].max()).dt.days
+    res["status"] = last["status"]
+    res = res.reset_index()[SUMMARY_COLS]
     for c in ("last_visits", "days_since_visit"):
         res[c] = res[c].astype("Int64")
     return _round_cols(res)

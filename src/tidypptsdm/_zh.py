@@ -301,7 +301,8 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx", workers: int | None 
     from ._report import _n_workers
     from ._report_zh import write_report_zh
     from ._watch import alerts_table, choose_end_date, read_removed, watch
-    from ._station import read_station, resolve_files
+    from ._cache import FOLDER, _identified, read_window
+    from ._station import resolve_files
     from ._tables import write_monitor_tables
 
     t_all = time.perf_counter()
@@ -321,16 +322,18 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx", workers: int | None 
         with capture() as notes:
             begin(0)
             files = resolve_files(data)
-            raw = read_station(files, station=station, time_zone=time_zone, verbose=0)
-            done(f"{len(files)} 个文件，{_n(len(raw), '条')}记录（{raw.attrs['station'].upper()}）")
+            raw, everything = read_window(files, Path(out_dir) / FOLDER, days=monitor_args.get("days", 7),
+                                          end_date=monitor_args.get("end_date"), station=station,
+                                          time_zone=time_zone)
+            done(f"{len(files)} 个文件，{_n(everything.rows, '条')}记录（{raw.attrs['station'].upper()}）")
 
             begin(1)
             v = prep_visits(raw, verbose=0)
             del raw
-            ident = v["identified"]
-            n_days = (v["date"].max() - v["date"].min()).days + 1 if len(v) else 0
-            done(f"{v.loc[ident, 'responder'].nunique():,} 头猪，{v['location'].nunique()} 台测定站，"
-                 f"{n_days} 天；{100 * (~ident).mean() if len(v) else 0:.1f}% 的访问没读到耳标")
+            misreads = int((~v["identified"] & _identified(v["responder_raw"])).sum())
+            unread = 100 * (everything.unidentified + misreads) / everything.rows if everything.rows else 0
+            done(f"{everything.pigs:,} 头猪，{everything.stations} 台测定站，"
+                 f"{everything.days} 天；{unread:.1f}% 的访问没读到耳标")
 
             begin(2)
             looked_back = monitor_args.get("end_date") is not None
