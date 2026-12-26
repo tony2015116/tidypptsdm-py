@@ -93,8 +93,6 @@ def test_notes_in_chinese():
     assert note_zh("3 pigs seen at several stations: 1 moved between stations, 2 with misreads "
                    "(5 visits kept as unidentified)") == \
         "3 头猪出现在多台测定站：1 头转过栏，2 头有耳标误读（5 次访问记为未识别）"
-    assert note_zh("Drawing on 4 cores failed (OSError: x); drawing the other stations one at a time.") \
-        .startswith("多核作图失败")
     assert note_zh("The latest data are from 2024-05-25, 9 days ago, ...") is None
     assert note_zh("2 alerts: 2 danger, 0 warning") is None
 

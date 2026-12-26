@@ -14,8 +14,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=["tidypptsdm.gui", "openpyxl.cell._writer"],
     excludes=["IPython", "jupyter", "notebook", "pytest", "scipy", "PyQt5", "PyQt6", "PySide2",
-              "PySide6", "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_qt5agg",
-              "matplotlib.backends.backend_webagg", "matplotlib.backends.backend_gtk3agg"],
+              "PySide6", "matplotlib", "PIL"],  # the browser draws the charts of the app's report
     noarchive=False,
 )
 pyz = PYZ(a.pure)

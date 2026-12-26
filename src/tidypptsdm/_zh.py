@@ -21,10 +21,10 @@ LOG_NAME = "tidypptsdm.log"
 LOG_MAX_BYTES = 1_000_000   # then the log is moved to tidypptsdm.log.1 (the one before is dropped)
 MAX_LISTED = 10             # danger alerts listed one by one; the rest are counted
 RULE = "━"
-STEPS = ("读取数据", "整理数据", "计算监控", "作图", "写出结果")
+STEPS = ("读取数据", "整理数据", "计算监控", "写出报告", "写出表格")
 NUM = "①②③④⑤"
 # share of the progress bar at the start of each step (reading and plotting take longest)
-START = (0.0, 0.25, 0.35, 0.45, 0.95)
+START = (0.0, 0.5, 0.65, 0.8, 0.85)
 
 
 # ---- where the lines go -------------------------------------------------------------------
@@ -206,10 +206,6 @@ NOTES = [
     (r"Pig (?P<pig>\S+) moves (?P<n>\d+) times between stations \((?P<path>.+)\)\. Are these",
      "猪 {pig} 在测定站之间来回 {n} 次（{path}），这几台测定站是不是在同一个栏？"),
     (r"No visits between (?P<a>\S+) and (?P<b>\S+)\.", "{a} 至 {b} 之间没有任何访问记录"),
-    (r"Drawing on (?P<n>\d+) cores failed \((?P<why>.+)\); drawing",
-     "多核作图失败（{why}），已改为一次画一台，报告不受影响"),
-    (r"(?P<n>\d+) plot\(s\) could not be saved", "{n} 张图没能保存"),
-    (r"Could not save (?P<f>.+?): (?P<why>.+)", "图 {name} 没能保存：{why}"),
 ]
 
 
@@ -290,7 +286,7 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
     return out
 
 
-def run_zh(data, out_dir, sink: Sink, format: str = "xlsx", workers: int | None = None,
+def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
            station: str | None = None, time_zone: str = "local", pig_drop_pct: float = 50,
            **monitor_args) -> dict | None:
     """Run the monitor as ``monitor_to_folder()`` does and write the run in
@@ -298,7 +294,6 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx", workers: int | None 
     reason is in the lines)."""
     from ._monitor import run_monitor
     from ._prep import prep_visits
-    from ._report import _n_workers
     from ._report_zh import write_report_zh
     from ._watch import alerts_table, choose_end_date, read_removed, watch
     from ._cache import FOLDER, _identified, read_window
@@ -348,25 +343,17 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx", workers: int | None 
                  + ("（按截止日期回看）" if looked_back else "（最后一天不完整，用前一天）" if end_note else ""))
 
             n_locs = mon.stations["location"].nunique()
-            n_w = _n_workers(workers, n_locs)
-            how = f"，{n_w} 核同时画" if n_w > 1 else ""
-            begin(3, f"0/{n_locs} 台测定站")
-
-            def plotted(k: int, total: int) -> None:
-                sink.progress(f"{NUM[3]} {STEPS[3]}…{k}/{total} 台测定站{how}",
-                              START[3] + (START[4] - START[3]) * k / max(total, 1))
-
+            begin(3)
             folder = Path(out_dir) / _date(s["end_date"])
-            report = write_report_zh(mon, w, folder, workers=workers, progress=plotted,
-                                     looked_back=looked_back)
-            done(f"{n_locs} 台测定站，每台 4 张图{how}")
+            report = write_report_zh(mon, w, folder, looked_back=looked_back)
+            done(f"{n_locs} 台测定站，每台 4 张图")
 
             begin(4)
             from dataclasses import replace
             tables = write_monitor_tables(replace(mon, alerts=alerts_table(w)), folder, format=format,
                                           verbose=0)
-            done("报告和 Excel 工作簿已保存" if format == "xlsx"
-                 else f"报告和 {len(tables)} 个 CSV 文件已保存")
+            done("Excel 工作簿已保存" if format == "xlsx"
+                 else f"{len(tables)} 个 CSV 文件已保存")
     except Abort as e:
         text, todo = error_zh(str(e))
         sink.line(f"✗ 没有完成（{NUM[step]} {STEPS[step]}）：{text}", "bad")

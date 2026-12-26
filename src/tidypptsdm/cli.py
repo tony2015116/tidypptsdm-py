@@ -55,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--pig-drop-pct", type=float, default=50,
                    help="desktop app: alert when a pig eats this much less than on its earlier days, %% (default 50)")
     r.add_argument("--workers", type=int, default=None,
-                   help="processes that draw the plots (default: one per core, at most 8)")
+                   help="processes that draw the plots (default: one per core, at most 8); not used by the "
+                        "desktop app, whose charts are drawn by the browser")
     r.add_argument("-q", "--quiet", action="store_true", help="no messages")
     _add_monitor_args(r)
 
@@ -115,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "run" and to_log:
             # the desktop app's scheduled task: the run in Chinese, as in the app
             from ._zh import FileSink, run_zh
-            res = run_zh(a.data, a.out, FileSink(sys.stderr), format=a.format, workers=a.workers,
+            res = run_zh(a.data, a.out, FileSink(sys.stderr), format=a.format,
                          pig_drop_pct=a.pig_drop_pct, **_monitor_kwargs(a))
             sys.stderr.write("\n")
             if res is None:

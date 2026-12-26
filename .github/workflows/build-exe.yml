@@ -55,24 +55,26 @@ jobs:
           if (-not (Test-Path smoke/out/2024-05-24/index.html)) { throw "no report" }
           if (-not (Test-Path smoke/out/2024-05-24/monitor.xlsx)) { throw "no workbook" }
           if (-not (Select-String -Path smoke/out/2024-05-24/index.html -Encoding utf8 -Pattern "今日待办" -Quiet)) { throw "the report is not the Chinese one" }
-          python -c "from tidypptsdm._plots import cjk_font; print('::notice title=font::Chinese font for the plots:', cjk_font())"
-      - name: Plots on several cores in the exe (same files, faster)
+      - name: The report's charts are drawn by a browser (12 stations)
         shell: pwsh
         run: |
           python packaging/many_stations.py smoke/many 12
           $exe = "dist/tidypptsdm/tidypptsdm.exe"
-          $t1 = Measure-Command { Start-Process -Wait -FilePath $exe -ArgumentList "run", "smoke/many", "--out", "par/one", "--workers", "1" }
-          $tn = Measure-Command { Start-Process -Wait -FilePath $exe -ArgumentList "run", "smoke/many", "--out", "par/auto" }
-          Get-Content par/auto/tidypptsdm.log -Encoding utf8 | Select-String "核同时画|多核作图失败|共用时|没有完成" | ForEach-Object { Write-Output "::notice title=parallel-log::$_" }
-          Write-Output "::notice title=parallel::cores=$([Environment]::ProcessorCount) one=$([int]$t1.TotalSeconds)s auto=$([int]$tn.TotalSeconds)s"
-          $d1 = Get-ChildItem par/one -Directory -Filter "20*" | Select-Object -First 1
-          $dn = Get-ChildItem par/auto -Directory -Filter "20*" | Select-Object -First 1
-          $h1 = Get-ChildItem "$($d1.FullName)/img" | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName -Algorithm MD5).Hash)" }
-          $hn = Get-ChildItem "$($dn.FullName)/img" | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName -Algorithm MD5).Hash)" }
-          if ($h1.Count -ne 48) { Write-Output "::error title=parallel::expected 48 plots, got $($h1.Count)"; exit 1 }
-          if (Compare-Object $h1 $hn) { Write-Output "::error title=parallel::plots differ"; exit 1 }
-          if (-not (Select-String -Path par/auto/tidypptsdm.log -Encoding utf8 -Pattern "核同时画" -Quiet)) { Write-Output "::error title=parallel::did not draw on several cores"; exit 1 }
-          if (Select-String -Path par/auto/tidypptsdm.log -Encoding utf8 -Pattern "多核作图失败" -Quiet) { Write-Output "::error title=parallel::fell back to one core"; exit 1 }
+          $t = Measure-Command { Start-Process -Wait -FilePath $exe -ArgumentList "run", "smoke/many", "--out", "many" }
+          $d = Get-ChildItem many -Directory -Filter "20*" | Select-Object -First 1
+          $report = "$($d.FullName)/index.html"
+          Write-Output "::notice title=report::$([int]$t.TotalSeconds)s, $([int]((Get-Item $report).Length / 1KB)) KB"
+          $edge = "${env:ProgramFiles(x86)}/Microsoft/Edge/Application/msedge.exe"
+          $url = "file:///" + $report.Replace("\", "/") + "#p-1"
+          Start-Process -Wait -FilePath $edge -RedirectStandardOutput page.html -ArgumentList "--headless", "--disable-gpu", "--no-first-run", "--user-data-dir=$env:RUNNER_TEMP/edge", "--window-size=1200,8000", "--virtual-time-budget=5000", "--dump-dom", $url
+          $n = (Select-String -Path page.html -Pattern "<svg" -AllMatches | ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum
+          if ($n -lt 4) { Write-Output "::error title=charts::expected the 4 charts of the first station, got $n"; exit 1 }
+      - name: Size of the app, without plotting libraries
+        shell: pwsh
+        run: |
+          $mb = (Get-ChildItem dist/tidypptsdm -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+          Write-Output "::notice title=size::$([math]::Round($mb, 1)) MB unpacked"
+          if (Get-ChildItem dist/tidypptsdm -Recurse -Directory | Where-Object { $_.Name -in "matplotlib", "PIL" }) { Write-Output "::error title=size::matplotlib or PIL is back in the app"; exit 1 }
       - name: Scheduled task really runs the exe (register, run now, check, remove)
         shell: pwsh
         run: |
@@ -92,8 +94,6 @@ jobs:
           Get-Content "$out/tidypptsdm.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-Object -Last 12 | ForEach-Object { Write-Output "::notice title=task-log::$_" }
           Unregister-ScheduledTask -TaskName tidypptsdm_monitor -Confirm:$false
           if (-not $ok) { Write-Output "::error title=task::the scheduled run wrote no report"; exit 1 }
-          if (-not (Select-String -Path "$out/tidypptsdm.log" -Encoding utf8 -Pattern "核同时画" -Quiet)) { Write-Output "::error title=task::the scheduled run did not draw on several cores"; exit 1 }
-          if (Select-String -Path "$out/tidypptsdm.log" -Encoding utf8 -Pattern "多核作图失败" -Quiet) { Write-Output "::error title=task::the scheduled run fell back to one core"; exit 1 }
       - name: Zip
         shell: pwsh
         run: |

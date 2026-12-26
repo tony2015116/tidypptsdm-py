@@ -107,19 +107,12 @@ def test_station_feed_drop_compares_feed_per_pig(v):
 
 
 def test_report_of_the_app_is_chinese_and_package_stays_english(v, tmp_path):
-    from tidypptsdm._plots import _LANG, cjk_font
     from tidypptsdm._report_zh import write_report_zh
     x = v[~((v["location"] == "102") & (v["date"] == DAY) & (v["entry_time"].dt.hour >= 8))]
     mon = mon_of(x)
-    f = write_report_zh(mon, watch(mon), tmp_path / "zh", workers=1, dpi=40)
+    f = write_report_zh(mon, watch(mon), tmp_path / "zh")
     html = f.read_text(encoding="utf-8")
     assert "今日待办" in html and "需要检查的测定站" in html and "中途停止记录" in html
-    assert len(list((tmp_path / "zh" / "img").glob("*.png"))) == 8
-    assert _LANG["zh"] is False                                   # back to English afterwards
+    assert "{{" not in html and [p.name for p in f.parent.iterdir()] == ["index.html"]
     en = tp.write_monitor_report(mon, tmp_path / "en", workers=1, dpi=40, verbose=0).read_text(encoding="utf-8")
     assert "今日待办" not in en and "Overview" in en
-    for kind in ("trend", "intake", "weight", "hours"):
-        fig = tp.plot_monitor(mon, kind, "101")[0].figure
-        assert all(t.get_text().isascii() for t in fig.texts)
-    if cjk_font() is None:
-        pytest.skip("no Chinese font here: the app's plots fall back to English")
