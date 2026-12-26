@@ -31,7 +31,7 @@ i 2 stations, 28 pigs; on 2024-05-25: 190 visits, 39.5 kg feed
 | 属性 | 内容 |
 |---|---|
 | `mon.stations` | 每台测定站每天一行 |
-| `mon.houses` | 每栋每天一行（栋 = 测定站编号的前 `house_width` 位） |
+| `mon.houses` | 每栋每天一行（栋 = 测定站编号去掉最后 `station_width` 位，默认 2 位） |
 | `mon.pigs` | 每头猪每天一行，没有访问的日子也在 |
 | `mon.pig_summary` | 每头猪一行：低采食天数、无访问天数、最后一天的状态等 |
 | `mon.hours` | 最后一天每台测定站每小时一行 |

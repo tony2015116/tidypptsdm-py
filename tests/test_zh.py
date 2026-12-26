@@ -89,7 +89,7 @@ def test_notes_in_chinese():
         "导出文件里的时间带时区标记（UTC），已换算成北京时间后按天统计"
     assert note_zh("1,204 duplicated rows dropped") == "删除了 1,204 行完全重复的记录"
     assert note_zh("1 older download of the same station and day left out") == \
-        "有 1 个文件是同一栋号同一天较早下载的，只用最新下载的一份"
+        "有 1 个文件是同一测定站同一天较早下载的，只用最新下载的一份"
     assert note_zh("3 pigs seen at several stations: 1 moved between stations, 2 with misreads "
                    "(5 visits kept as unidentified)") == \
         "3 头猪出现在多台测定站：1 头转过栏，2 头有耳标误读（5 次访问记为未识别）"

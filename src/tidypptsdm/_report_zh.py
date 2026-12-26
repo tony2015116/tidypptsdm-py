@@ -183,7 +183,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], files: dict, looked_back: boo
                      + (f" &middot; 待确认 {int((a['level'] == 'absent').sum())}" if (a["level"] == "absent").any() else ""))
              + "</div>")
 
-    hw = s["house_width"]
+    hw, sw = s["house_width"], s["station_width"]
     settings = {
         "监控窗口": f"{_fmt_date(s['start_date'])} 至 {d_end}（{s['days']} 天）",
         "低采食": f"一天少于 {s['low_feed_kg']:g} kg",
@@ -191,7 +191,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], files: dict, looked_back: boo
         "未识别访问": f"超过 {s['max_unidentified_pct']:g}% 报警",
         "测定站采食下降": f"头均采食比前几天平均低 {s['max_feed_drop_pct']:g}% 以上",
         "体重异常值": f"Tukey 法，k = {s['iqr_k']:g}",
-        "栋": f"测定站编号的前 {hw} 位",
+        "栋": f"测定站编号的前 {hw} 位" if hw else f"测定站编号去掉最后 {sw} 位（站号）",
         "离场名单": REMOVED_FILE + "（结果文件夹里）",
         "程序": f"tidypptsdm {__version__} 桌面程序",
     }

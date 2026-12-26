@@ -22,7 +22,7 @@
 
 ## 栋：`houses`
 
-栋由测定站编号的前 `house_width` 个字符决定。列：`house`、`date`、`n_stations`、`n_pigs`、`n_visits`、`feed_kg`、`feed_per_pig_kg`、`weight_kg`。
+测定站编号的最后 `station_width` 个字符（默认 2）是站号，前面是栋号：`201` 是 2 栋 01 号，`1201` 是 12 栋 01 号，`12-01` 也是 12 栋。编号太短、没有栋号的测定站合在一起，栋写作 `-`。也可以改用 `house_width`，取编号的前几个字符作栋号。列：`house`、`date`、`n_stations`、`n_pigs`、`n_visits`、`feed_kg`、`feed_per_pig_kg`、`weight_kg`。
 
 ## 猪：`pigs` 和 `pig_summary`
 

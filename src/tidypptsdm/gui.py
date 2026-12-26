@@ -19,7 +19,7 @@ SETTINGS_FILE = Path.home() / ".tidypptsdm.json"
 
 
 DEFAULTS = {
-    "data": "", "out": "", "days": 7, "house_width": 1, "low_feed_kg": 0.5,
+    "data": "", "out": "", "days": 7, "station_width": 2, "low_feed_kg": 0.5,
     "max_unidentified_pct": 5.0, "max_feed_drop_pct": 30.0, "pig_drop_pct": 50.0, "station": "自动识别",
     "format": "xlsx", "time": "07:30", "end_date": "",
 }
@@ -129,7 +129,7 @@ class App:
         f_set = ttk.LabelFrame(main, text="设置", padding=8)
         f_set.pack(fill="x", pady=(8, 0))
         self.v_days = tk.StringVar(value=str(s["days"]))
-        self.v_house = tk.StringVar(value=str(s["house_width"]))
+        self.v_width = tk.StringVar(value=str(s["station_width"]))
         self.v_low = tk.StringVar(value=str(s["low_feed_kg"]))
         self.v_unid = tk.StringVar(value=str(s["max_unidentified_pct"]))
         self.v_drop = tk.StringVar(value=str(s["max_feed_drop_pct"]))
@@ -139,7 +139,7 @@ class App:
 
         self.v_end = tk.StringVar(value=s.get("end_date", ""))
         fields = [
-            ("监控天数", self.v_days, "天"), ("栋号位数", self.v_house, "测定站编号前几位是栋号"),
+            ("监控天数", self.v_days, "天"), ("站号位数", self.v_width, "编号末尾几位是站号，前面是栋号"),
             ("低采食阈值", self.v_low, "kg/天"), ("未识别报警", self.v_unid, "%"),
             ("站采食下降报警", self.v_drop, "% (头均，比前几天平均)"),
             ("个体采食骤降", self.v_pigdrop, "% (比这头猪前几天平均；0 = 不检查)"),
@@ -280,7 +280,7 @@ class App:
         try:
             s = {
                 "data": self.v_data.get().strip(), "out": self.v_out.get().strip(),
-                "days": int(self.v_days.get()), "house_width": int(self.v_house.get()),
+                "days": int(self.v_days.get()), "station_width": int(self.v_width.get()),
                 "low_feed_kg": float(self.v_low.get()), "max_unidentified_pct": float(self.v_unid.get()),
                 "max_feed_drop_pct": float(self.v_drop.get()), "pig_drop_pct": float(self.v_pigdrop.get()),
                 "station": self.v_station.get(),
@@ -288,7 +288,7 @@ class App:
                 "end_date": self.v_end.get().strip(),
             }
         except ValueError as e:
-            raise Abort("天数、栋号位数和各阈值必须是数字。") from e
+            raise Abort("天数、站号位数和各阈值必须是数字。") from e
         if not s["data"] or not Path(s["data"]).is_dir():
             raise Abort("请选择导出文件夹。")
         if not s["out"]:
@@ -303,7 +303,7 @@ class App:
 
     @staticmethod
     def _monitor_args(s: dict) -> dict:
-        return dict(days=s["days"], house_width=s["house_width"], low_feed_kg=s["low_feed_kg"],
+        return dict(days=s["days"], station_width=s["station_width"], low_feed_kg=s["low_feed_kg"],
                     max_unidentified_pct=s["max_unidentified_pct"], max_feed_drop_pct=s["max_feed_drop_pct"],
                     station=STATION_CHOICES.get(s["station"]), pig_drop_pct=s["pig_drop_pct"],
                     # times written with a time zone (…Z) are shown in Beijing time;

@@ -21,7 +21,7 @@
 | `tidypptsda::nedap`、`fire` | `load_example("nedap")`、`load_example("fire")` |
 | — | `monitor_to_folder()`、命令行、桌面程序 |
 
-参数名与 R 版相同（`days`、`end_date`、`house_width`、`low_feed_kg` 等），默认值也相同。
+参数名与 R 版相同（`days`、`end_date`、`house_width`、`low_feed_kg` 等），默认值也相同；只有栋号的规则不同：R 版取编号的前 `house_width` = 1 位，这里默认去掉最后 `station_width` = 2 位。三位编号的结果一样，四位编号不同（`1201` 在 R 版是 1 栋，这里是 12 栋）。要与 R 版一致，写 `house_width=1`。
 
 ## 结果一致性
 

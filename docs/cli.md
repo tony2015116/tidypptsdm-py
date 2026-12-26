@@ -19,7 +19,8 @@ tidypptsdm run D:/nedap/exports --out D:/nedap/monitor --days 7 --open
 | `-q` | 不打印信息 | |
 | `--days` | 监控天数 | 7 |
 | `--end-date` | 最后一天，`YYYY-MM-DD` | 最后一个完整日 |
-| `--house-width` | 栋号位数 | 1 |
+| `--station-width` | 站号位数：编号末尾几位是站号，前面是栋号 | 2 |
+| `--house-width` | 改用编号的前几位作栋号 | 不用 |
 | `--low-feed-kg` | 低采食阈值，kg | 0.5 |
 | `--max-unidentified-pct` | 未识别访问报警阈值，% | 5 |
 | `--max-feed-drop-pct` | 采食下降报警阈值，% | 30 |
