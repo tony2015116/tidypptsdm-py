@@ -24,6 +24,8 @@ i 2 stations, 28 pigs; on 2024-05-25: 190 visits, 39.5 kg feed
 
 监控窗口是截至 `end_date` 的 `days` 天（含首尾）。`end_date` 默认取数据里的最后一天；如果最后一天就是今天，则取昨天，因为白天导出的数据当天还不完整。也可以自己指定，如 `end_date="2024-05-20"`。
 
+各批次开始测定的时间不同时，用 `start_dates` 给测定站设第一天，之前的数据不监控：`tp.run_monitor(folder, days=30, start_dates={"101": "2024-05-20", "102": "2024-05-20"})`。
+
 ## 2. 结果
 
 `mon` 是一个 [`Monitor`](reference.md#tidypptsdm.Monitor)，各张表都是 pandas DataFrame：

@@ -152,7 +152,7 @@ def _rule(text: str, width: int = 60) -> str:
 
 ARG_LABEL = {"days": "监控天数", "house_width": "栋号位数", "station_width": "站号位数", "low_feed_kg": "低采食阈值",
              "max_unidentified_pct": "未识别报警", "max_feed_drop_pct": "采食下降报警",
-             "iqr_k": "体重异常值系数", "end_date": "截止日期"}
+             "iqr_k": "体重异常值系数", "end_date": "截止日期", "start_dates": "开始测定日期"}
 
 # (pattern of the English error, Chinese text, what to do)
 ERRORS = [
@@ -187,6 +187,10 @@ ERRORS = [
      "导出文件里没有任何带日期的访问记录。", "请检查导出文件是否为空。"),
     (r"`end_date` must be a date",
      "截止日期的格式不对。", "请写成 2025-01-10 这样，或者留空。"),
+    (r"`start_dates` must be",
+     "开始测定日期的格式不对。", "请写成 2025-01-10 这样。"),
+    (r"No station to monitor: .* not yet in test on (?P<day>[\d-]+)",
+     "到 {day} 为止，所有测定站都还没到开始测定日期。", "请检查各批次的开始测定日期和截止日期。"),
     (r"`(?P<arg>\w+)` must be a (?:whole )?number of at least (?P<min>\S+), not",
      "设置“{label}”的值不对，应不小于 {min}。", "请在“设置”里改正。"),
 ]
@@ -205,6 +209,8 @@ NOTES = [
      "{n} 头猪出现在多台测定站：{a} 头转过栏，{b} 头有耳标误读（{c} 次访问记为未识别）"),
     (r"Pig (?P<pig>\S+) moves (?P<n>\d+) times between stations \((?P<path>.+)\)\. Are these",
      "猪 {pig} 在测定站之间来回 {n} 次（{path}），这几台测定站是不是在同一个栏？"),
+    (r"(?P<n>\d+) stations? not yet in test on (?P<day>\S+): (?P<ids>.+)$",
+     "{n} 台测定站到 {day} 还没到开始测定日期，没有监控：{ids}"),
     (r"No visits between (?P<a>\S+) and (?P<b>\S+)\.", "{a} 至 {b} 之间没有任何访问记录"),
 ]
 
@@ -340,6 +346,8 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
             s = mon.settings
             w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note)
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
+                 + (f"，其中 {n_later} 台从开始测定日期算起"
+                    if (n_later := sum(d > s["start_date"] for d in s["start_dates"].values())) else "")
                  + ("（按截止日期回看）" if looked_back else "（最后一天不完整，用前一天）" if end_note else ""))
 
             n_locs = mon.stations["location"].nunique()

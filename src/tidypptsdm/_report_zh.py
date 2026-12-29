@@ -183,8 +183,15 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
              + "</div>")
 
     hw, sw = s["house_width"], s["station_width"]
+    starts = s.get("start_dates") or {}
+    by_day: dict = {}
+    for l in locs:
+        if l in starts:
+            by_day.setdefault(starts[l], []).append(l)
     settings = {
         "监控窗口": f"{_fmt_date(s['start_date'])} 至 {d_end}（{s['days']} 天）",
+        **({"开始测定日期": "；".join(f"{_fmt_date(d)}：{'、'.join(ls)}" for d, ls in sorted(by_day.items()))
+                       + "。之前的数据不监控"} if by_day else {}),
         "低采食": f"一天少于 {s['low_feed_kg']:g} kg",
         "个体采食骤降": f"比这头猪前几天的平均低 {w.pig_drop_pct:g}% 以上" if w.pig_drop_pct > 0 else "不检查",
         "未识别访问": f"超过 {s['max_unidentified_pct']:g}% 报警",
@@ -222,6 +229,8 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
         sub = (f"{d_end}：{int(b['n_pigs'])} 头猪 &middot; {_num(b['n_visits'])} 次访问 &middot; "
                f"采食 {_num(b['feed_kg'], 1)} kg"
                + (' &middot; <span class="warn">没有访问</span>' if b["n_visits"] == 0 else ""))
+        if l in starts:
+            sub += f" &middot; {_fmt_date(starts[l])} 开始测定，第 {(end - starts[l]).days + 1} 天"
         al_st, al_pig = al[al["responder"].isna()], al[al["responder"].notna()]
         alerts = ""
         if len(al):
