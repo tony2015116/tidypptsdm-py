@@ -12,6 +12,7 @@
     ["feed_kg", "采食", "kg", "#009E73"]];
   var NAMES = { trend: "趋势", intake: "采食", weight: "体重", hours: "分小时" };
   var MARKS = { no_visit: " [未访问]", low_feed: " [低采食]" };
+  function mark(p) { return p.now ? " [现在 " + p.now + "]" : MARKS[p.status] || ""; }
   var LEFT = 72, TOP = 58, DATES = 46;           // px around the panels
   var FONT = '"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","WenQuanYi Zen Hei",system-ui,sans-serif';
 
@@ -164,16 +165,16 @@
       var end = TOP + 2 * h + gap;
       dates(out, c.days, X, end);
       // legend: as wide as its longest label
-      var longest = high(c.pigs.map(function (p) { return p.id.length * 7.2 + (MARKS[p.status] ? 54 : 0); }));
+      var longest = high(c.pigs.map(function (p) { return p.id.length * 7.2 + (p.now ? 44 + p.now.length * 7.2 : mark(p) ? 54 : 0); }));
       var colW = longest + 32, x0 = LEFT + w + 18, y0 = Math.max(TOP + 14, (TOP + end - rows * 18) / 2);
       out.push(text(x0, y0 - 8, "猪", { "font-size": 13, fill: "#1D2330" }));
       c.pigs.forEach(function (p, j) {
         var x = x0 + Math.floor(j / rows) * colW, y = y0 + (j % rows) * 18;
         out.push(el("rect", { x: x, y: y, width: 14, height: 12, fill: colours[j] }));
-        out.push(text(x + 20, y + 10, p.id + (MARKS[p.status] || ""),
-          MARKS[p.status] ? { fill: "#B42318", "font-weight": 600 } : { fill: "#1D2330" }));
+        out.push(text(x + 20, y + 10, p.id + mark(p),
+          !p.now && mark(p) ? { fill: "#B42318", "font-weight": 600 } : { fill: "#1D2330" }));
       });
-      var marked = c.pigs.filter(function (p) { return MARKS[p.status]; }).length;
+      var marked = c.pigs.filter(function (p) { return !p.now && mark(p); }).length;
       return svg(x0 + cols * colW, end + DATES, title, n + " 头猪；下图柱顶为当天总量"
         + (marked ? "；图例中标出 " + marked + " 头猪（" + c.to + "）" : ""), out);
     },

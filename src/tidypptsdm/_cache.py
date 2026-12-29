@@ -31,6 +31,7 @@ import pandas as pd
 
 from ._messages import msg
 from ._monitor import ACTIVE_DAYS, _as_day, _check_whole
+from ._retag import Retags
 from ._station import (STD_COLS, TZ_NOTES, _tz_label, detect_station, read_raw_file, read_standard,
                        resolve_time_zone)
 
@@ -214,7 +215,7 @@ def _update(ix: _Index, paths: list[Path], station: str, time_zone: str) -> dict
 
 # ---- reading --------------------------------------------------------------------------------
 
-def read_window(paths: list[Path], cache: Path, days: int, end_date=None, station: str | None = None,
+def read_window(paths: list[Path], cache: Path, days: int, end_date=None, station: str | None = None, retags: Retags | None = None,
                 time_zone: str = "local") -> tuple[pd.DataFrame, Overview]:
     """The rows of ``read_station(paths)`` that the monitor of ``days`` days needs, in the
     same order, and an overview of all of them. ``paths`` come from ``resolve_files()``."""
@@ -228,7 +229,7 @@ def read_window(paths: list[Path], cache: Path, days: int, end_date=None, statio
         cache.mkdir(parents=True, exist_ok=True)
         ix = _Index.open(cache, key)
         written = _update(ix, paths, station, time_zone)
-        return _select(ix, written, paths, days, end_date, station)
+        return _select(ix, written, paths, days, end_date, station, retags)
     except (OSError, ValueError, KeyError, IndexError, TypeError, EOFError, zipfile.BadZipFile):
         pass      # no cache yet, or not usable (an error in the exports themselves is raised again below)
     ix = _Index(cache, key)
@@ -237,12 +238,15 @@ def read_window(paths: list[Path], cache: Path, days: int, end_date=None, statio
     except OSError:            # the cache cannot be written (disk full, ...): do without
         ix = _Index(None, key)
         written = _update(ix, paths, station, time_zone)
-    return _select(ix, written, paths, days, end_date, station)
+    return _select(ix, written, paths, days, end_date, station, retags)
 
 
 def _select(ix: _Index, written: dict[int, pd.DataFrame], paths: list[Path], days: int, end_date,
-            station: str) -> tuple[pd.DataFrame, Overview]:
+            station: str, retags: Retags | None = None) -> tuple[pd.DataFrame, Overview]:
     f, p = ix.files, ix.pigs
+    if retags:      # the tags of one pig count as one
+        group = retags.groups()
+        p = p.assign(responder=p["responder"].map(lambda t: group.get(t, t)))
     timed = f[f["last"] != NO_TIME]
     last = int(timed["last"].max()) // DAY if len(timed) else 0
     end = min(last, end_date.value // DAY) if end_date is not None else last
@@ -251,6 +255,8 @@ def _select(ix: _Index, written: dict[int, pd.DataFrame], paths: list[Path], day
     start = min(end, today) - 2 - days - ACTIVE_DAYS
     at = p.dropna().drop_duplicates(["responder", "location"])
     moved = set(at["responder"][at["responder"].duplicated()])
+    if retags:
+        moved |= set(group)
     old = set(f.loc[p.loc[p["responder"].isin(moved), "file"].unique(), "chunk"])
     parts = []
     for c, name in ix.chunks.items():

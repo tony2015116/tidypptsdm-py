@@ -69,10 +69,10 @@ tr.s-down td { background:var(--bad-soft); }
 tr.hit td { background:var(--hit); transition:background .3s; }
 .tag { display:inline-block; border-radius:10px; padding:0 8px; font-size:12px; font-weight:600; white-space:nowrap; }
 .tag.s-ok { background:var(--ok-soft); color:var(--ok); }
-.tag.s-low_feed, .tag.s-warning { background:var(--warn-soft); color:var(--warn); }
-.tag.s-no_visit, .tag.s-danger { background:var(--bad-soft); color:var(--bad); }
+.tag.s-low_feed, .tag.s-warning, .tag.s-maybe_moved { background:var(--warn-soft); color:var(--warn); }
+.tag.s-no_visit, .tag.s-danger, .tag.s-tag_lost { background:var(--bad-soft); color:var(--bad); }
 .tag.s-feed_drop { background:var(--warn-soft); color:var(--warn); }
-.tag.s-absent, .tag.s-removed, .tag.s-station_off { background:var(--line); color:var(--muted); }
+.tag.s-absent, .tag.s-removed, .tag.s-station_off, .tag.s-no_tag { background:var(--line); color:var(--muted); }
 .tag.new { background:var(--accent-soft); color:var(--accent); margin-left:4px; }
 .since { color:var(--muted); font-size:12px; white-space:nowrap; }
 .banner { border-radius:10px; padding:10px 14px; margin:10px 0; background:var(--accent-soft); }
@@ -114,6 +114,7 @@ kbd { border:1px solid var(--line); border-radius:4px; padding:0 5px; font-size:
 <script>
 (function () {
   var PIGS = {{PIGS}};
+  var NEW_TAG = {{NEW_TAG}};   // an old ear tag -> the one worn now
   var pages = Array.prototype.slice.call(document.querySelectorAll(".page"));
   var links = Array.prototype.slice.call(document.querySelectorAll(".nav-item"));
   var n = pages.length, cur = -1;
@@ -165,6 +166,7 @@ kbd { border:1px solid var(--line); border-radius:4px; padding:0 5px; font-size:
     if (e.key === "Escape") { search.value = ""; search.blur(); return; }
     if (e.key !== "Enter") return;
     var v = search.value.trim();
+    if (NEW_TAG.hasOwnProperty(v)) v = NEW_TAG[v];
     if (PIGS.hasOwnProperty(v)) { search.classList.remove("miss"); show(PIGS[v], v); }
     else search.classList.add("miss");
   });

@@ -247,19 +247,26 @@ def note_zh(text: str) -> str | None:
 
 # ---- the run ------------------------------------------------------------------------------------
 
+def _pigs_today(mon) -> int:
+    """Pigs that came on the last day; one that came to two stations counts once."""
+    v = mon.visits
+    return int(v.loc[(v["date"] == mon.settings["end_date"]) & v["identified"], "responder"].nunique())
+
+
 def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None]]:
     from ._watch import alert_text
     s = mon.settings
     end = s["end_date"]
     a = w.alerts
     last = mon.stations[mon.stations["date"] == end]
-    out = [(f"{_date(end)}：{len(last)} 台测定站，{int(last['n_pigs'].sum()):,} 头猪来吃过料，"
+    out = [(f"{_date(end)}：{len(last)} 台测定站，{_pigs_today(mon):,} 头猪来吃过料，"
             f"{_n(last['n_visits'].sum(), '次')}访问，采食 {float(last['feed_kg'].sum()):,.1f} kg", None)]
     if w.end_note:
         out.append((f"ℹ {w.end_note}", None))
     danger = a[a["level"] == "danger"]
     warning = a[a["level"] == "warning"]
-    absent = a[a["level"] == "absent"]
+    absent = a[(a["type"] == "pig_absent") & ~a["responder"].isin(w.new_tags["old"])]
+    empty = a[a["type"] == "station_empty"]
     if len(danger) + len(warning) == 0:
         out.append(("✓ 没有警报", "ok"))
     if len(danger):
@@ -276,7 +283,7 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
             x = warning.loc[warning["type"] == typ, "location"]
             if len(x):
                 parts.append(f"{word} {len(x)} 台（{_ids(x)}）")
-        for typ, word in (("pig_low_feed", "低采食"), ("pig_feed_drop", "采食骤降")):
+        for typ, word in (("pig_low_feed", "低采食"), ("pig_feed_drop", "采食骤降"), ("pig_maybe_moved", "可能刚换站")):
             n = int((warning["type"] == typ).sum())
             if n:
                 parts.append(f"{word} {n} 头")
@@ -284,6 +291,18 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
     if len(absent):
         out.append((f"ℹ 长期未访问 {len(absent)} 头（{_ids(absent['responder'])}）："
                     "如果已离场，把耳标号写进结果文件夹里的“离场猪.txt”，就不再报警", None))
+    if len(empty):
+        out.append((f"ℹ 已空栏 {len(empty)} 台（{_ids(empty['location'])}）：猪已调到别的测定站", None))
+    if n := int((mon.moves["kind"] == "moved").sum()):
+        out.append((f"ℹ 换过测定站的猪 {n} 头，见报告首页的“换站的猪”", None))
+    if len(w.new_tags):
+        for new, g in list(w.new_tags.groupby("new"))[:MAX_LISTED]:
+            out.append((f"ℹ 新耳标 {new}（测定站 {g['location'].iloc[0]}）可能是 {' 或 '.join(g['old'])} 补打的，"
+                        "确认后写进结果文件夹里的“换耳标.txt”", None))
+    if w.retags:
+        out.append((f"ℹ 换耳标登记了 {len(w.retags.links)} 次补打，新旧耳标号按一头猪算", None))
+    for text in w.retag_problems:
+        out.append((f"⚠ 换耳标.txt：{text}", "warn"))
     if w.removed:
         out.append((f"ℹ 离场名单上有 {len(w.removed)} 头猪，其中 {w.removed_found} 头在本次数据中，已不报警", None))
     if w.behind_days > 1 and not looked_back:
@@ -302,6 +321,7 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
     from ._watch import alerts_table, choose_end_date, read_removed, watch
+    from ._retag import read_retags
     from ._cache import FOLDER, _identified, read_window
     from ._station import resolve_files
     from ._tables import write_monitor_tables
@@ -323,13 +343,15 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
         with capture() as notes:
             begin(0)
             files = resolve_files(data)
+            retags = read_retags(out_dir)
             raw, everything = read_window(files, Path(out_dir) / FOLDER, days=monitor_args.get("days", 7),
                                           end_date=monitor_args.get("end_date"), station=station,
-                                          time_zone=time_zone)
+                                          time_zone=time_zone, retags=retags)
             done(f"{len(files)} 个文件，{_n(everything.rows, '条')}记录（{raw.attrs['station'].upper()}）")
 
             begin(1)
-            v = prep_visits(raw, verbose=0)
+            v = prep_visits(raw, verbose=0, retags=retags)
+            retags.problems += retags.check(v)
             del raw
             misreads = int((~v["identified"] & _identified(v["responder_raw"])).sum())
             unread = 100 * (everything.unidentified + misreads) / everything.rows if everything.rows else 0
@@ -344,7 +366,8 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
             mon = run_monitor(v, verbose=0, **monitor_args)
             del v
             s = mon.settings
-            w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note)
+            w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
+                      retags=retags)
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
                  + (f"，其中 {n_later} 台从开始测定日期算起"
                     if (n_later := sum(d > s["start_date"] for d in s["start_dates"].values())) else "")

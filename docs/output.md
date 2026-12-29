@@ -30,7 +30,7 @@
 
 | 列 | 含义 |
 |---|---|
-| `location` | 窗口内这头猪访问最多的测定站 |
+| `location` | 这头猪现在所在的测定站（最近有访问的那天去得最多的站） |
 | `n_visits`、`feed_kg`、`occupation_min` | 当天访问次数、采食量、占用时间（分钟） |
 | `weight_kg` | 当天体重的中位数 |
 | `status` | `no_visit`（无访问）、`low_feed`（低于 `low_feed_kg`）或 `ok` |
@@ -50,6 +50,8 @@
 | `feed_drop` | warning | 测定站采食量比窗口内前几天的平均低 `max_feed_drop_pct` = 30% 以上 |
 | `pig_no_visit` | danger | 窗口内出现过的猪当天没有访问 |
 | `pig_low_feed` | warning | 猪当天采食量低于 `low_feed_kg` = 0.5 kg |
+
+猪在窗口内去过几台测定站时，`mon.moves` 列出去过的站、换站日期和换站前后的采食。每天的采食按各站合计。
 
 停机测定站上的猪不再逐头报警，由 `station_down` 一条警报说明（括号里是受影响的猪数）。列：`level`、`type`、`location`、`responder`（猪只警报）、`value`（触发的数值）、`message`。
 

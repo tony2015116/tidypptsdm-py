@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from ._messages import Abort, local_verbose, msg, plural
+from ._retag import Retags
 from ._station import (STATION_REQUIRED, TZ_NOTES, apply_format, as_station_format,
                        builtin_format, check_station, detect_station, resolve_time_zone)
 
@@ -26,7 +27,7 @@ def is_visits(data) -> bool:
 def prep_visits(data: pd.DataFrame, station: str | None = None, format=None,
                 duration_max: float = DURATION_MAX,
                 misread_max_visits: int = MISREAD_MAX_VISITS,
-                time_zone: str = "local", verbose: int = 1) -> pd.DataFrame:
+                time_zone: str = "local", verbose: int = 1, retags=None) -> pd.DataFrame:
     """Prepare a standard visit table from NEDAP or FIRE data.
 
     Args:
@@ -48,6 +49,10 @@ def prep_visits(data: pd.DataFrame, station: str | None = None, format=None,
             ``Z``): convert them to this time zone, see
             [read_station()][tidypptsdm.read_station]. Default ``"local"``.
         verbose: 0 (silent), 1 (summary) or 2 (details).
+        retags: Pigs that got a new transponder: a list of
+            ``(old, new, day)``, one per new transponder; ``day`` may be
+            ``None``. All visits of the pig get its latest transponder as
+            ``responder``; ``responder_raw`` keeps the one that was read.
 
     Returns:
         A DataFrame, one row per visit, ordered by ``location`` and
@@ -120,6 +125,10 @@ def prep_visits(data: pd.DataFrame, station: str | None = None, format=None,
             msg(f"{n_no_time:,} rows without entry time dropped", "warning")
         if n_dup:
             msg(f"{n_dup:,} duplicated rows dropped", "warning")
+
+        if retags:
+            links = retags if isinstance(retags, Retags) else Retags(retags)
+            dt["responder"] = links.apply(dt["responder"], dt["entry_time"])
 
         dt, stations = _resolve_transfers(dt, misread_max_visits)
 
