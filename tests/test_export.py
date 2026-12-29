@@ -72,6 +72,7 @@ def test_moved_misread_and_retagged_pigs(tmp_path, moved):
     assert old not in set(v["responder"]) and set(v.loc[v["responder"] == "99001", "responder_raw"]) == {old, "99001"}
     assert (v["note"] == "没读到耳标").sum() == v["responder"].isna().sum() == 211
     # one row per pig and day, with the feed of the monitor
+    a.attrs.clear()     # a table in there, which pandas before 3 cannot compare
     assert not d.duplicated(["耳标号", "日期"]).any()
     feed = a[a["identified"]].groupby(["responder", a["date"].dt.strftime("%Y-%m-%d")])["feed_intake"].sum() / 1000
     got = d.set_index(["耳标号", "日期"])["采食量（kg）"]

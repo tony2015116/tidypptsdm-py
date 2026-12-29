@@ -172,6 +172,7 @@ def export_zh(data, out_dir, sink: Sink, farm: str = "", batches: list[Batch] | 
             sink.progress("整理数据…", 0.45)
             v = prep_visits(raw, verbose=0, retags=retags)
             del raw
+            v.attrs.clear()         # a table in there: pandas before 3 cannot compare it when it joins pieces
             problems = retags.problems + retags.check(v)
             last, note = (end, "") if end else choose_end_date(v)
             if last is None:        # the last day, but not today: it is not over
