@@ -76,6 +76,12 @@ def test_a_browser_draws_the_charts(mon, tmp_path):
     if browser is None:
         pytest.skip("no Chrome or Edge here")
     report = write_report_zh(mon, watch(mon), tmp_path / "report")
+    # A chart is drawn when it comes into view, which the browser reports with a frame. Headless, the page
+    # may be dumped before the first frame, so ask for all charts, as printing does.
+    html = report.read_text(encoding="utf-8")
+    assert html.count("</body>") == 1
+    report.write_text(html.replace("</body>", '<script>dispatchEvent(new Event("beforeprint"))</script></body>'),
+                      encoding="utf-8")
     dom = subprocess.run([browser, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run",
                           f"--user-data-dir={tmp_path / 'profile'}", "--window-size=1200,8000",
                           "--virtual-time-budget=5000", "--dump-dom", report.as_uri() + "#p-2"],
