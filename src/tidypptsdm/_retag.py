@@ -55,6 +55,32 @@ class Retags:
         put_on = [d for _, n, d in self.links if n == tag and d is not None]
         return self.follow(tag, max(put_on, default=pd.Timestamp.min))
 
+    def first(self, tag: str) -> str:
+        """The first tag of the pig that wears ``tag`` now."""
+        used: set[int] = set()
+        day = pd.Timestamp.max
+        while True:
+            steps = [(pd.Timestamp.min if d is None else d, i) for i, (_, n, d) in enumerate(self.links)
+                     if n == tag and i not in used and (d is None or d <= day)]
+            if not steps:
+                return tag
+            _, i = max(steps)
+            used.add(i)
+            tag, _, d = self.links[i]
+            day = day if d is None else d
+
+    def shared(self) -> list[tuple[str, str, str]]:
+        """(tag, old tag, old tag): a tag put on two pigs, with no line that the first one got
+        another. Their visits are taken as one pig."""
+        out = []
+        for i, (a, n, d) in enumerate(self.links):
+            for b, m, e in self.links[i + 1:]:
+                if m == n and a != b:
+                    lo, hi = sorted(pd.Timestamp.min if x is None else x for x in (d, e))
+                    if not any(o == n and x is not None and lo <= x <= hi for o, _, x in self.links):
+                        out.append((n, a, b))
+        return out
+
     def groups(self) -> dict[str, str]:
         """Tag -> a name shared by all tags that are linked, whatever the days."""
         name = {t: t for t in self.tags}
