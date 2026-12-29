@@ -43,8 +43,7 @@ def _box(weights: np.ndarray, day: int) -> dict:
 def chart_data(mon: Monitor, locs: list[str]) -> dict[str, dict]:
     """What charts.js draws, per station."""
     s = mon.settings
-    days = pd.date_range(s["start_date"], s["end_date"], freq="D")
-    day_no = {d: i for i, d in enumerate(days)}
+    starts = s.get("start_dates") or {}
 
     def by_station(d: pd.DataFrame) -> dict:
         return dict(iter(d.groupby("location", sort=False)))
@@ -54,6 +53,9 @@ def chart_data(mon: Monitor, locs: list[str]) -> dict[str, dict]:
     status = by_station(mon.pig_summary)
     out = {}
     for loc in locs:
+        # a station whose test began in the window: its charts begin that day
+        days = pd.date_range(max(s["start_date"], starts.get(loc, s["start_date"])), s["end_date"], freq="D")
+        day_no = {d: i for i, d in enumerate(days)}
         t = stations[loc].set_index("date").reindex(days)
         c = {"from": _fmt_date(days[0]), "to": _fmt_date(days[-1]), "days": [f"{d:%m-%d}" for d in days],
              "trend": {k: _numbers(t[k]) for k in TREND_COLS}, "band": None, "pigs": [], "boxes": [],

@@ -183,10 +183,32 @@ class Window:
     start: pd.Timestamp
     end: pd.Timestamp
     days: int
+    starts: dict[str, pd.Timestamp] = field(default_factory=dict)   # first test day of a station
 
     @property
     def dates(self) -> pd.DatetimeIndex:
         return pd.date_range(self.start, self.end, freq="D")
+
+    def in_test(self, location: pd.Series, date) -> pd.Series:
+        """Is ``date`` (one day, or one per row) on or after the station's first test day?"""
+        return date >= location.map(self.starts).astype("datetime64[ns]").fillna(pd.Timestamp.min)
+
+
+def resolve_starts(start_dates, end: pd.Timestamp) -> dict[str, pd.Timestamp]:
+    """The first test day per station. Of several dates (batches that followed each other
+    in the same station) the last one up to ``end`` counts, else the first to come."""
+    if start_dates is None:
+        return {}
+    if not isinstance(start_dates, dict):
+        raise Abort("`start_dates` must be a dict of station and date, such as {'101': '2024-05-20'}, "
+                    f"not {start_dates!r}.")
+    out = {}
+    for loc, days in start_dates.items():
+        days = sorted(_as_day(d, "start_dates") for d in (days if isinstance(days, (list, tuple, set)) else [days]))
+        if days:
+            begun = [d for d in days if d <= end]
+            out[str(loc)] = begun[-1] if begun else days[0]
+    return out
 
 
 def monitor_window(visits: pd.DataFrame, days, end_date) -> Window:
@@ -197,13 +219,18 @@ def monitor_window(visits: pd.DataFrame, days, end_date) -> Window:
 
 def _window_visits(v: pd.DataFrame, win: Window) -> pd.DataFrame:
     return v[v["location"].notna() & v["date"].notna()
-             & (v["date"] >= win.start) & (v["date"] <= win.end)]
+             & (v["date"] >= win.start) & (v["date"] <= win.end)
+             & win.in_test(v["location"], v["date"])]
 
 
-def _active_locations(v: pd.DataFrame, start, end) -> list[str]:
+def _active_locations(v: pd.DataFrame, win: Window, start=None) -> list[str]:
+    """Stations that recorded lately and whose test has begun. The visits before the test
+    count here, so that a station that stopped just before it is not forgotten."""
+    start = win.start if start is None else start
     sel = v["location"].notna() & v["date"].notna() \
-        & (v["date"] >= start - pd.Timedelta(days=ACTIVE_DAYS)) & (v["date"] <= end)
-    return natural_order(v.loc[sel, "location"])
+        & (v["date"] >= start - pd.Timedelta(days=ACTIVE_DAYS)) & (v["date"] <= win.end)
+    locs = natural_order(v.loc[sel, "location"])
+    return [l for l in locs if l not in win.starts or win.starts[l] <= win.end]
 
 
 def _grid(**cols) -> pd.DataFrame:
@@ -223,9 +250,10 @@ STATION_COLS = ["location", "date", "n_pigs", "n_visits", "n_unidentified",
 
 
 def _station_table(v: pd.DataFrame, win: Window, iqr_k: float) -> pd.DataFrame:
-    locs = _active_locations(v, win.start, win.end)
+    locs = _active_locations(v, win)
     w = _window_visits(v, win)
     grid = _grid(location=locs, date=win.dates)
+    grid = grid[win.in_test(grid["location"], grid["date"])]
     if len(w):
         g = w.assign(feed_id=w["feed_intake"].where(w["identified"], 0.0),
                      resp_id=w["responder"].where(w["identified"]),
@@ -292,14 +320,14 @@ def _check_house(house_width, station_width) -> tuple[int | None, int]:
 
 
 def _house_table(v: pd.DataFrame, win: Window, house_width: int | None, station_width: int) -> pd.DataFrame:
-    locs = _active_locations(v, win.start, win.end)
-    st = pd.DataFrame({"location": locs})
+    locs = _active_locations(v, win)
+    st = _grid(location=locs, date=win.dates)
+    st = st[win.in_test(st["location"], st["date"])]
     st["house"] = _house_of(st["location"], house_width, station_width)
-    n_st = st.groupby("house").size()
     w = _window_visits(v, win)
     w = w[w["location"].isin(locs)].copy()
     w["house"] = _house_of(w["location"], house_width, station_width)
-    grid = _grid(house=natural_order(st["house"]), date=win.dates)
+    grid = st.groupby(["house", "date"]).size().rename("n_stations").reset_index()
     if len(w):
         g = w.assign(feed_id=w["feed_intake"].where(w["identified"], 0.0),
                      resp_id=w["responder"].where(w["identified"])).groupby(["house", "date"])
@@ -325,7 +353,6 @@ def _house_table(v: pd.DataFrame, win: Window, house_width: int | None, station_
         wt = (wv.groupby(["house", "date", "responder"])["weight"].median()
               .groupby(["house", "date"]).mean())
         res["weight_kg"] = wt.reindex(pd.MultiIndex.from_frame(res[["house", "date"]])).to_numpy()
-    res["n_stations"] = res["house"].map(n_st).astype(int)
     res = res[HOUSE_COLS]
     res = _order_natural(res, ["house"], ["date"])
     res = _round_cols(res)
@@ -351,7 +378,8 @@ def _pig_table(v: pd.DataFrame, win: Window, low_feed_kg: float) -> pd.DataFrame
     cnt = w.groupby(["responder", "location"], sort=False).size().rename("N").reset_index()
     cnt = cnt.sort_values("N", ascending=False, kind="stable")
     main = cnt.drop_duplicates("responder")[["responder", "location"]]
-    first = v[v["identified"] & v["date"].notna()].groupby("responder")["date"].min()
+    first = v[v["identified"] & v["date"].notna() & win.in_test(v["location"], v["date"])] \
+        .groupby("responder")["date"].min()
     pigs = main.assign(start=main["responder"].map(first).clip(lower=win.start))
     rows = [pd.DataFrame({"responder": r, "location": l, "date": pd.date_range(s, win.end, freq="D")})
             for r, l, s in zip(pigs["responder"], pigs["location"], pigs["start"])]
@@ -406,9 +434,11 @@ def _pig_summary(pigs: pd.DataFrame, end: pd.Timestamp) -> pd.DataFrame:
 HOUR_COLS = ["location", "date", "hour", "n_pigs", "n_visits", "occupation_min", "feed_kg"]
 
 
-def _hour_table(v: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
-    locs = _active_locations(v, day, day)
-    w = v[v["location"].notna() & v["date"].notna() & (v["date"] == day)].copy()
+def _hour_table(v: pd.DataFrame, win: Window) -> pd.DataFrame:
+    """The hours of the last day of the window."""
+    day = win.end
+    locs = _active_locations(v, win, day)
+    w = v[v["location"].isin(locs) & v["date"].notna() & (v["date"] == day)].copy()
     grid = _grid(location=locs, hour=list(range(24)))
     if len(w):
         w["hour"] = w["entry_time"].dt.hour
@@ -577,7 +607,7 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
                 low_feed_kg: float = 0.5, max_unidentified_pct: float = 5,
                 max_feed_drop_pct: float = 30, iqr_k: float = 1.5,
                 station: str | None = None, time_zone: str = "local",
-                verbose: int = 1, station_width: int = 2) -> Monitor:
+                verbose: int = 1, station_width: int = 2, start_dates: dict | None = None) -> Monitor:
     """Monitor the stations over the last days.
 
     Prepare the visits once, compute the daily tables of the monitoring
@@ -615,6 +645,12 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
         station_width: Number of last characters of the station ID that number
             the station within its house; what comes before is the house.
             Default 2: ``"203"`` is in house ``"2"``, ``"1201"`` in ``"12"``.
+        start_dates: First test day of stations, e.g. ``{"101": "2024-05-20"}``.
+            The days of a station before it are left out of all tables, plots
+            and alerts, and a station that starts after ``end_date`` is not
+            monitored. A list of dates (batches that followed each other in
+            the station): the last one up to ``end_date`` counts. Stations not
+            in the dict: the whole window.
 
     Returns:
         A [Monitor][tidypptsdm.Monitor] with the tables ``stations``,
@@ -642,9 +678,17 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
         iqr_k = _check_number(iqr_k, "iqr_k")
         v = as_visits(data, station, verbose, time_zone)
         win = monitor_window(v, days, end_date)
+        win.starts = resolve_starts(start_dates, win.end)
+        later = {l: d for l, d in win.starts.items() if d > win.end}
+        waiting = [l for l in _active_locations(v, Window(win.start, win.end, win.days)) if l in later]
         st_type = v.attrs.get("station") or ""
         msg(f"Monitoring {st_type.upper()} stations: {_fmt_date(win.start)} to "
             f"{_fmt_date(win.end)} ({plural(win.days, 'day')})", "h1")
+        if waiting:
+            text = f"{plural(len(waiting), 'station')} not yet in test on {_fmt_date(win.end)}: {', '.join(waiting)}"
+            if not _active_locations(v, win):
+                raise Abort(f"No station to monitor: {text}.")
+            msg(text, "info")
         w = _window_visits(v, win)
         if len(w) == 0:
             msg(f"No visits between {_fmt_date(win.start)} and {_fmt_date(win.end)}.", "warning")
@@ -652,14 +696,15 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
         houses = _house_table(v, win, house_width, station_width)
         pigs = _pig_table(v, win, low_feed_kg)
         pig_sum = _pig_summary(pigs, win.end)
-        hours = _hour_table(v, win.end)
+        hours = _hour_table(v, win)
         alerts = _find_alerts(stations, pig_sum, win.end, low_feed_kg,
                               max_unidentified_pct, max_feed_drop_pct)
         mon = Monitor(stations, houses, pigs, pig_sum, hours, alerts, w.reset_index(drop=True), dict(
             station=st_type, days=win.days, start_date=win.start, end_date=win.end,
             house_width=house_width, station_width=station_width, low_feed_kg=low_feed_kg,
             max_unidentified_pct=max_unidentified_pct, max_feed_drop_pct=max_feed_drop_pct,
-            iqr_k=iqr_k, created=pd.Timestamp.now(),
+            iqr_k=iqr_k, start_dates={l: d for l, d in win.starts.items() if l in set(stations["location"])},
+            created=pd.Timestamp.now(),
             data_last_date=v["date"].max(), stale_note=_stale_note(v, end_date)))
         if mon.settings["stale_note"]:
             msg(mon.settings["stale_note"], "warning")
@@ -754,7 +799,8 @@ def monitor_hours(data, date=None, station: str | None = None, verbose: int = 1)
     """
     with local_verbose(verbose):
         v = as_visits(data, station, verbose)
-        return _hour_table(v, resolve_end_date(date, v))
+        day = resolve_end_date(date, v)
+        return _hour_table(v, Window(day, day, 1))
 
 
 # ---- wide tables -----------------------------------------------------------------------------------
