@@ -60,6 +60,57 @@ def _long_tables(mon: Monitor) -> dict[str, pd.DataFrame]:
             "pigs": mon.pig_summary, "pig_days": mon.pigs, "hours": mon.hours}
 
 
+def _text_width(v) -> int:
+    """Width in Excel characters; Chinese characters are twice as wide."""
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return 0
+    return sum(2 if ord(c) >= 0x2E80 else 1 for c in str(v))
+
+
+def save_csv(tables: dict[str, pd.DataFrame], path: Path, file: str) -> list[Path]:
+    out = []
+    for name, df in tables.items():
+        f = path / f"{file}_{name}.csv"
+        days = df.select_dtypes("datetime").columns
+        df = df.assign(**{c: df[c].dt.strftime("%Y-%m-%d") for c in days})
+        df.to_csv(f, index=False, encoding="utf-8-sig")
+        out.append(f)
+    return out
+
+
+def save_workbook(sheets: list[tuple[str, pd.DataFrame, str | None, int]], out: Path) -> Path:
+    """One sheet per (name, table, colour scale, number of ID columns)."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    head_font = Font(bold=True)
+    head_fill = PatternFill("solid", fgColor="F2F2F2")
+    head_border = Border(bottom=Side(style="thin", color="808080"))
+    center = Alignment(horizontal="center")
+    for name, df, scale, n_id in sheets:
+        ws = wb.create_sheet(name)
+        cols = list(df.columns)
+        ws.append(cols)
+        for c in ws[1]:
+            c.font, c.fill, c.border, c.alignment = head_font, head_fill, head_border, center
+        for row in df.itertuples(index=False):
+            ws.append([_cell(v) for v in row])
+        for j, col in enumerate(cols, start=1):
+            if pd.api.types.is_datetime64_any_dtype(df[col]):
+                for (cell,) in ws.iter_rows(min_row=2, min_col=j, max_col=j):
+                    cell.number_format = "yyyy-mm-dd"
+            width = max(_text_width(v) for v in [col, *df[col].head(500)]) + 2
+            ws.column_dimensions[get_column_letter(j)].width = min(max(width, 8), 60)
+        ws.freeze_panes = ws.cell(row=2, column=n_id + 1)
+        if scale and len(df) > 0 and len(cols) > n_id:
+            lo, mid, hi = COLOURS[scale]
+            rng = f"{get_column_letter(n_id + 1)}2:{get_column_letter(len(cols))}{len(df) + 1}"
+            ws.conditional_formatting.add(rng, ColorScaleRule(
+                start_type="min", start_color=lo, mid_type="percentile", mid_value=50,
+                mid_color=mid, end_type="max", end_color=hi))
+    wb.save(out)
+    return out
+
+
 def write_monitor_tables(mon: Monitor, path, format: str = "xlsx", file: str = "monitor",
                          verbose: int = 1) -> Path | list[Path]:
     """Write the monitor tables to an Excel workbook or CSV files.
@@ -95,48 +146,10 @@ def write_monitor_tables(mon: Monitor, path, format: str = "xlsx", file: str = "
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         if format == "csv":
-            out = []
-            for name, df in _long_tables(mon).items():
-                f = path / f"{file}_{name}.csv"
-                df2 = df.copy()
-                if "date" in df2.columns:
-                    df2["date"] = df2["date"].dt.strftime("%Y-%m-%d")
-                df2.to_csv(f, index=False, encoding="utf-8-sig")
-                out.append(f)
-            msg(f"Wrote {plural(len(out), 'CSV file')} to {path}", "success")
-            return out
-
-        wb = Workbook()
-        wb.remove(wb.active)
-        head_font = Font(bold=True)
-        head_fill = PatternFill("solid", fgColor="F2F2F2")
-        head_border = Border(bottom=Side(style="thin", color="808080"))
-        center = Alignment(horizontal="center")
+            files = save_csv(_long_tables(mon), path, file)
+            msg(f"Wrote {plural(len(files), 'CSV file')} to {path}", "success")
+            return files
         sheets = _sheets(mon)
-        for name, df, scale, n_id in sheets:
-            ws = wb.create_sheet(name)
-            cols = list(df.columns)
-            ws.append(cols)
-            for c in ws[1]:
-                c.font, c.fill, c.border, c.alignment = head_font, head_fill, head_border, center
-            for row in df.itertuples(index=False):
-                ws.append([_cell(v) for v in row])
-            for j, col in enumerate(cols, start=1):
-                if col == "date":
-                    for (cell,) in ws.iter_rows(min_row=2, min_col=j, max_col=j):
-                        cell.number_format = "yyyy-mm-dd"
-                vals = [str(col)] + [("" if v is None or (isinstance(v, float) and np.isnan(v)) else str(v))
-                                     for v in df[col].head(500).tolist()]
-                width = max(len(v) for v in vals) + 2
-                ws.column_dimensions[get_column_letter(j)].width = min(max(width, 8), 60)
-            ws.freeze_panes = ws.cell(row=2, column=n_id + 1)
-            if scale and len(df) > 0 and len(cols) > n_id:
-                lo, mid, hi = COLOURS[scale]
-                rng = f"{get_column_letter(n_id + 1)}2:{get_column_letter(len(cols))}{len(df) + 1}"
-                ws.conditional_formatting.add(rng, ColorScaleRule(
-                    start_type="min", start_color=lo, mid_type="percentile", mid_value=50,
-                    mid_color=mid, end_type="max", end_color=hi))
-        out = path / f"{file}.xlsx"
-        wb.save(out)
+        out = save_workbook(sheets, path / f"{file}.xlsx")
         msg(f"Wrote {out} ({len(sheets)} sheets)", "success")
         return out

@@ -154,6 +154,11 @@ ARG_LABEL = {"days": "监控天数", "house_width": "栋号位数", "station_wid
              "max_unidentified_pct": "未识别报警", "max_feed_drop_pct": "采食下降报警",
              "iqr_k": "体重异常值系数", "end_date": "截止日期", "start_dates": "开始测定日期"}
 
+FIELD_ZH = {"responder": "耳标号", "location": "测定站", "entry_time": "进站时间", "exit_time": "出站时间",
+            "duration": "占用时间", "feed_intake": "采食量", "weight": "体重", "breed": "品种",
+            "trough_in": "进站料槽重", "trough_out": "出站料槽重", "topup": "加料量",
+            "duration or exit_time": "占用时间或出站时间"}
+
 # (pattern of the English error, Chinese text, what to do)
 ERRORS = [
     (r"No files matching .* in (?P<folder>.+)\.$",
@@ -167,10 +172,10 @@ ERRORS = [
      "文件 {file} 的 {col} 列有 {n} 个值读不出时间，例如 {ex}",
      "请检查这个文件是否完整，是否在 Excel 里改过日期格式后保存过。"),
     (r"Field '(?P<field>[^']+)' in (?P<file>.+?) has values that are not numbers: (?P<ex>.+?)\. Check",
-     "文件 {file} 的 {field} 列有不是数字的值，例如 {ex}",
+     "文件 {file} 的“{field}”列有不是数字的值，例如 {ex}",
      "请检查这个文件是否完整、各列是否错位。"),
     (r"(?P<file>.+?) has no column for required field\(s\): (?P<fields>\[.*?\])\.",
-     "文件 {file} 缺少必需的列 {fields}",
+     "文件 {file} 缺少必需的列：{fields}",
      "请确认这是测定站导出的原始文件，并检查“测定站类型”是否选对。"),
     (r"(?P<file>.+?): \.xls files are not supported",
      "不支持旧版 Excel 文件（.xls）：{file}",
@@ -225,6 +230,11 @@ def error_zh(text: str) -> tuple[str, str | None]:
                 g["label"] = ARG_LABEL.get(g["arg"], g["arg"])
             if "file" in g:
                 g["file"] = Path(g["file"]).name
+            if "field" in g:
+                g["field"] = FIELD_ZH.get(g["field"], g["field"])
+            if "fields" in g:       # ['weight (weight|animal_weight)', …]: the field and its column names
+                g["fields"] = "、".join(re.sub(r"^[^(]+?(?= \(|$)", lambda f: FIELD_ZH.get(f[0], f[0]), x)
+                                       for x in re.findall(r"'([^']+)'", g["fields"]))
             return zh.format(**g), todo
     return text, None
 
@@ -320,11 +330,11 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
     from ._monitor import run_monitor
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
-    from ._watch import alerts_table, choose_end_date, read_removed, watch
+    from ._watch import choose_end_date, read_removed, watch
     from ._retag import read_retags
     from ._cache import FOLDER, _identified, read_window
     from ._station import resolve_files
-    from ._tables import write_monitor_tables
+    from ._tables_zh import write_tables_zh
 
     t_all = time.perf_counter()
     sink.line(_rule(f"{_dt.datetime.now():%Y-%m-%d %H:%M} 开始（tidypptsdm {__version__}）"), "head")
@@ -380,9 +390,7 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
             done(f"{n_locs} 台测定站，每台 4 张图")
 
             begin(4)
-            from dataclasses import replace
-            tables = write_monitor_tables(replace(mon, alerts=alerts_table(w)), folder, format=format,
-                                          verbose=0)
+            tables = write_tables_zh(mon, w, folder, format=format)
             done("Excel 工作簿已保存" if format == "xlsx"
                  else f"{len(tables)} 个 CSV 文件已保存")
     except Abort as e:
