@@ -17,11 +17,13 @@ from ._charts import chart_box, chart_script
 from ._monitor import Monitor, _fmt_date, _pick_locations
 from ._report import _esc, _link, _num, _table
 from ._version import __version__
+from ._retag import RETAG_FILE
 from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new
+from ._zh import _pigs_today
 
 STATUS_ZH = {"ok": "正常", "low_feed": "低采食", "no_visit": "未访问", "feed_drop": "采食骤降",
              "absent": "长期未访问", "removed": "已离场", "station_off": "站停止记录", "danger": "严重", "warning": "警告",
-             "absent_level": "待确认"}
+             "absent_level": "待确认", "no_tag": "无耳标", "tag_lost": "可能掉耳标", "maybe_moved": "可能刚换站"}
 
 
 def _tag(status: str, text: str | None = None) -> str:
@@ -64,8 +66,9 @@ def _todo(w: Watch, page_of: dict, out_hint: str) -> str:
     a = w.alerts[w.alerts["location"].isin(page_of)]
     st = a[a["responder"].isna()]
     pig = a[a["responder"].notna() & (a["level"] != "absent")]
-    gone = a[a["level"] == "absent"]
-    if len(st) + len(pig) + len(gone) == 0:
+    gone = a[a["type"] == "pig_absent"]
+    new = w.new_tags[w.new_tags["location"].isin(page_of)]
+    if len(st) + len(pig) + len(gone) + len(new) == 0:
         return '<h2>今日待办</h2><p class="todo-ok">✓ 今天没有需要处理的事项</p>'
     html = ['<h2>今日待办</h2>']
     if len(st):
@@ -79,6 +82,18 @@ def _todo(w: Watch, page_of: dict, out_hint: str) -> str:
         html.append(f'<h2>长期未访问 <span class="count">{len(gone)}</span>'
                     f'<small>死亡、淘汰或转出？确认后把耳标号写进 {_esc(out_hint)}，就不再报警</small></h2>'
                     + _pig_alerts(gone, page_of))
+    if len(new):
+        html.append(f'<h2>可能补打了耳标 <span class="count">{new["new"].nunique()}</span>'
+                    f'<small>旧耳标不来了，又出现体重接得上的新耳标。确认是同一头猪后，把最后一列写进 {RETAG_FILE}</small></h2>'
+                    + _table('<th>新耳标</th><th>测定站</th><th>首次出现</th><th>可能是</th><th>原测定站</th>'
+                             '<th>最后一次</th><th class="n">体重<br><small>旧 → 新，kg</small></th><th>登记</th>',
+                             [f'<tr><td class="id">{_link(r["location"], page_of, r["new"], r["new"])}</td>'
+                              f'<td class="id">{_link(r["location"], page_of)}</td><td>{_fmt_date(r["first"])}</td>'
+                              f'<td class="id">{_esc(r["old"])}</td><td class="id">{_esc(r["old_location"])}</td>'
+                              f'<td>{_fmt_date(r["last"])}</td>'
+                              f'<td class="n">{_num(r["weight_old"], 1)} → {_num(r["weight_new"], 1)}</td>'
+                              f'<td class="note">{_esc(r["old"])} {_esc(r["new"])} {_fmt_date(r["first"])}</td></tr>'
+                              for _, r in new.iterrows()]))
     return "".join(html)
 
 
@@ -127,6 +142,57 @@ def _pig_table(d: pd.DataFrame, status: dict, notes: dict) -> str:
         '<th class="n">体重<br><small>kg</small></th><th>说明</th>', rows)
 
 
+def _moves(mon: Monitor, w: Watch, page_of: dict) -> str:
+    m = mon.moves[~mon.moves["responder"].isin(w.removed)]
+    if len(m) == 0:
+        return ""
+    monitored = set(mon.pig_summary["responder"])
+    rows = []
+    for _, r in m.iterrows():
+        pig, loc, moved = r["responder"], r["location"], r["kind"] == "moved"
+        note = "" if r["in_test"] else f"{loc} 还没到开始测定日期，没有监控"
+        rows.append(f'<tr><td class="id">{_link(loc, page_of, pig, pig) if pig in monitored and loc in page_of else _esc(pig)}</td>'
+                    f'<td class="id">{_esc(r["path"].replace(">", " → ").replace("+", "、"))}</td>'
+                    f'<td class="id">{_link(loc, page_of) if loc in page_of else _esc(loc)}</td>'
+                    f'<td>{_fmt_date(r["date"]) if moved else "来回"}</td>'
+                    f'<td class="n">{_num(r["feed_before_kg"], 2) if moved else ""}</td>'
+                    f'<td class="n">{_num(r["feed_after_kg"], 2) if moved else ""}</td><td class="note">{_esc(note)}</td></tr>')
+    return (f'<h2>换站的猪 <span class="count">{len(m)}</span><small>监控天数内去过几台测定站的猪，算在现在的测定站</small></h2>'
+            + _table('<th>猪</th><th>去过的测定站</th><th>现在</th><th>换站日期</th>'
+                     '<th class="n">换站前采食<br><small>kg/天</small></th><th class="n">换站后采食<br><small>kg/天</small></th>'
+                     '<th>说明</th>', rows))
+
+
+def _tag_history(mon: Monitor, w: Watch) -> dict[str, str]:
+    """Pig -> its tags in the order of 换耳标.txt."""
+    out = {}
+    for pig in mon.pig_summary["responder"]:
+        path, tag, seen = [pig], pig, set()
+        while back := [(d or pd.Timestamp.min, i) for i, (_, n, d) in enumerate(w.retags.links)
+                       if n == tag and i not in seen]:
+            i = max(back)[1]
+            seen.add(i)
+            tag, _, d = w.retags.links[i]
+            path.insert(0, tag + (f"（到 {_fmt_date(d)}）" if d is not None else ""))
+        if len(path) > 1:
+            out[pig] = " → ".join(path)
+    return out
+
+
+def _retagged(mon: Monitor, w: Watch, page_of: dict) -> str:
+    tags = _tag_history(mon, w)
+    if not tags:
+        return ""
+    bare = mon.pigs[mon.pigs["status"] == "no_tag"].groupby("responder").size()
+    ps = mon.pig_summary.set_index("responder")
+    rows = [f'<tr><td class="id">{_link(ps.at[p, "location"], page_of, p, p)}</td>'
+            f'<td class="id">{_link(ps.at[p, "location"], page_of)}</td><td class="note">{_esc(t)}</td>'
+            f'<td class="n">{int(bare.get(p, 0))}</td></tr>' for p, t in tags.items()]
+    return (f'<h2>换耳标的猪 <span class="count">{len(tags)}</span><small>按 {RETAG_FILE} 合并，用现在的耳标号显示；'
+            '无耳标的日子不计入平均采食</small></h2>'
+            + _table('<th>现在的耳标</th><th>测定站</th><th>用过的耳标</th><th class="n">无耳标<br><small>天</small></th>', rows))
+
+
 def _card(label: str, value, sub: str = "") -> str:
     return (f'<div class="card"><div class="label">{label}</div><div class="value">{value}</div>'
             f'<div class="sub">{sub}</div></div>')
@@ -149,6 +215,11 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
     ps = mon.pig_summary[mon.pig_summary["location"].isin(locs)]
     status = w.pig_status(mon)
     notes = {r["responder"]: r["message"] for _, r in a[a["responder"].notna()].iterrows()}
+    for r, tags in _tag_history(mon, w).items():
+        notes[r] = "；".join(filter(None, [notes.get(r), f"换过耳标：{tags}"]))
+    for r, text in w.came_from.items():
+        if text not in notes.get(r, ""):
+            notes[r] = "；".join(filter(None, [notes.get(r), text]))
     for r in w.removed:
         notes.setdefault(r, "在离场名单上，不报警")
     for r, stt in status.items():
@@ -166,10 +237,10 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
 
     vis = int(last["n_visits"].sum())
     unid = int(last["n_unidentified"].sum())
-    np_total = int(last["n_pigs"].sum())
+    np_total = _pigs_today(mon)
     per_pig = (float((last["feed_per_pig_kg"].fillna(0) * last["n_pigs"]).sum()) / np_total
                if np_total > 0 else np.nan)
-    n_check = int(a.loc[a["responder"].isna(), "location"].nunique())
+    n_check = int(a.loc[a["responder"].isna() & (a["level"] != "absent"), "location"].nunique())
     danger = int((a["level"] == "danger").sum())
     warning = int((a["level"] == "warning").sum())
     cards = ('<div class="cards">'
@@ -198,6 +269,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
         "测定站采食下降": f"头均采食比前几天平均低 {s['max_feed_drop_pct']:g}% 以上",
         "体重异常值": f"Tukey 法，k = {s['iqr_k']:g}",
         "栋": f"测定站编号的前 {hw} 位" if hw else f"测定站编号去掉最后 {sw} 位（站号）",
+        "换耳标登记": RETAG_FILE + "（结果文件夹里）",
         "离场名单": REMOVED_FILE + "（结果文件夹里）",
         "程序": f"tidypptsdm {__version__} 桌面程序",
     }
@@ -217,6 +289,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
                 + _todo(w, page_of, REMOVED_FILE) + cards
                 + f"<h2>{d_end} 各测定站</h2>" + _table(STATION_HEAD, _station_rows(last, page_of, n_alerts))
                 + f"<h2>{d_end} 各栋</h2>" + house_html
+                + _moves(mon, w, page_of) + _retagged(mon, w, page_of)
                 + "<h2>设置</h2>" + settings_html + "</section>")
 
     def fig(loc: str, kind: str, cap: str) -> str:
@@ -257,7 +330,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
                          ensure_ascii=False)
     tpl = (resources.files("tidypptsdm") / "templates" / "report_zh.html").read_text(encoding="utf-8")
     repl = {"{{TITLE}}": _esc(title_zh(mon)), "{{NAV}}": nav, "{{PAGES}}": "\n".join([overview] + pages),
-            "{{PIGS}}": pig_map, "{{CHARTS}}": chart_script(mon, locs), "{{DATE}}": pd.Timestamp.today().strftime("%Y-%m-%d")}
+            "{{PIGS}}": pig_map, "{{NEW_TAG}}": json.dumps({t: n for t in sorted(w.retags.tags) if (n := w.retags.now(t)) != t}), "{{CHARTS}}": chart_script(mon, locs), "{{DATE}}": pd.Timestamp.today().strftime("%Y-%m-%d")}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
     return tpl

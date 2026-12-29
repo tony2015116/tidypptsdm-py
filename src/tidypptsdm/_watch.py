@@ -13,7 +13,10 @@ desktop app is read every morning by the people in the barn, so it adds:
   pigs are left out;
 * a pig that eats much less than on its own earlier days is an alert
   (``pig_drop_pct``), and the feed drop of a station compares the feed per
-  pig, so that fewer pigs do not look like a drop.
+  pig, so that fewer pigs do not look like a drop;
+* a pig that changed stations is said to have, a station whose pigs all left is not
+  an alarm, and a pig that is missing while its station records more visits without a
+  tag has probably lost its tag (``换耳标.txt`` keeps the new tags, see ``_retag``).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from ._monitor import Monitor, natural_order
+from ._retag import RETAG_FILE, Retags
 
 REMOVED_FILE = "离场猪.txt"
 LAST_DAY_UNTIL = 22        # hour: a last day whose data end earlier is incomplete
@@ -35,12 +39,18 @@ GONE_DAYS = 3              # pigs absent longer than this are listed apart
 PIG_DROP_PCT = 50.0
 PIG_DROP_MIN_KG = 1.0      # pigs that ate less than this before are not checked for a drop
 PIG_DROP_DAYS = 5          # earlier days that make a pig's usual feed intake
+LOST_TAG_SHARE = 0.5       # extra visits without a tag, as a share of the missing pig's usual visits
+LOST_TAG_MIN = 3           # and at least so many a day
+NOT_SEEN_YET = 0.25        # pigs of an emptied station not yet seen elsewhere, per pig that was
+GROWTH_KG = 0.9            # weight gain per day between an old tag and its new one
+SAME_PIG_KG = 3.0          # largest difference of the weights, plus half a kg per day between
 
 LEVELS = ("danger", "warning", "absent")
-TYPES = ("station_down", "station_stopped", "station_gap", "unidentified", "feed_drop",
-         "pig_no_visit", "pig_low_feed", "pig_feed_drop", "pig_absent")
+TYPES = ("station_down", "station_stopped", "station_gap", "station_empty", "unidentified", "feed_drop",
+         "pig_tag_lost", "pig_no_visit", "pig_maybe_moved", "pig_low_feed", "pig_feed_drop", "pig_absent")
 COLS = ["level", "type", "location", "responder", "value", "days", "message"]
 TYPE_ZH = {"station_down": "全天没有访问", "station_stopped": "中途停止记录", "station_gap": "长时间没有记录",
+           "station_empty": "已空栏", "pig_tag_lost": "可能掉耳标", "pig_maybe_moved": "可能刚换站",
            "unidentified": "未识别过多", "feed_drop": "头均采食下降", "pig_no_visit": "没有访问",
            "pig_low_feed": "低采食", "pig_feed_drop": "采食骤降", "pig_absent": "长期未访问"}
 LEVEL_ZH = {"danger": "严重", "warning": "警告", "absent": "待确认"}
@@ -50,6 +60,9 @@ TEMPLATE = """# 离场猪名单：已经死亡、淘汰或转出测定栏的猪
 # 414707  2025-11-20 淘汰
 # 名单上的猪不再报警。以 # 开头的行不读取。
 """
+
+
+NEW_TAG_COLS = ["new", "location", "first", "old", "old_location", "last", "weight_old", "weight_new", "days"]
 
 
 @dataclass
@@ -62,13 +75,18 @@ class Watch:
     removed_found: int = 0                # removed pigs that are in the data of the window
     affected: dict = field(default_factory=dict)   # stopped/down station -> pigs on it
     pig_drop_pct: float = PIG_DROP_PCT
+    retags: Retags = field(default_factory=Retags)
+    retag_problems: list = field(default_factory=list)
+    new_tags: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=NEW_TAG_COLS))
+    came_from: dict = field(default_factory=dict)  # pig -> "2 天前从 101 调来"
 
     def pig_status(self, mon: Monitor) -> dict:
         """Status of each pig for the pig tables of the report."""
         st = {r: s for r, s in zip(mon.pig_summary["responder"], mon.pig_summary["status"])}
         for _, a in self.alerts[self.alerts["responder"].notna()].iterrows():
             st[a["responder"]] = {"pig_no_visit": "no_visit", "pig_low_feed": "low_feed",
-                                  "pig_feed_drop": "feed_drop", "pig_absent": "absent"}[a["type"]]
+                                  "pig_feed_drop": "feed_drop", "pig_absent": "absent",
+                                  "pig_tag_lost": "tag_lost", "pig_maybe_moved": "maybe_moved"}[a["type"]]
         silent = set(self.affected)
         for r, loc in zip(mon.pig_summary["responder"], mon.pig_summary["location"]):
             if loc in silent and r in st and st[r] != "ok":
@@ -171,22 +189,118 @@ def _station_gaps(mon: Monitor) -> list[dict]:
     return out
 
 
+def _unread(mon: Monitor) -> pd.DataFrame:
+    """Visits without a tag per station and day: ``n`` and ``feed`` (kg). Misreads have a tag."""
+    v = mon.visits[~mon.visits["identified"]]
+    if "responder_raw" in v.columns:
+        raw = v["responder_raw"].str.strip()
+        v = v[raw.isna() | (raw == "") | (pd.to_numeric(raw, errors="coerce") == 0)]
+    g = v.groupby(["location", "date"])["feed_intake"]
+    days = pd.MultiIndex.from_frame(mon.stations[["location", "date"]])
+    return pd.DataFrame({"n": g.size(), "feed": g.sum() / 1000}).reindex(days).fillna(0.0)
+
+
+def _lost_tags(mon: Monitor, missing: dict) -> dict:
+    """Of the ``missing`` pigs {pig: (station, days)}, those whose visits seem to go on without a
+    tag: {pig: (extra visits a day, feed a day or None)}. The station has more visits without a
+    tag than on its best day, from the first day without the pig until now, and no more pigs are
+    taken than these visits can come from: first those with the clearest rise."""
+    end = mon.settings["end_date"]
+    unread = _unread(mon)
+    cand: dict = {}
+    for pig, (loc, d) in missing.items():
+        u = unread.loc[loc]
+        last = end - pd.Timedelta(days=d)
+        since, before = u[u.index > last], u[u.index <= last]
+        if not len(since) or not len(before):
+            continue
+        came = mon.visits[mon.visits["responder"] == pig].groupby("date").size()
+        usual = (came[came.index < last] if (came.index < last).any() else came).mean()
+        need = max(LOST_TAG_MIN, LOST_TAG_SHARE * usual)
+        least = u.loc[before["n"].idxmin()]
+        if min(since["n"].iloc[0], since["n"].iloc[-1]) - least["n"] >= need:
+            around = before["n"].iloc[-2] if len(before) > 1 else before["n"].iloc[-1]    # the day before its last
+            cand.setdefault(loc, []).append((since["n"].iloc[0] - around, pig, usual, need, least, since))
+    out = {}
+    for loc, pigs in cand.items():
+        n_end = unread.loc[loc]["n"].iloc[-1]
+        room = max(n_end - least["n"] for *_, least, _ in pigs)
+        taken = []
+        for _, pig, usual, need, least, since in sorted(pigs, key=lambda c: -c[0]):
+            if room >= need:
+                room -= usual
+                taken.append((pig, least, since))
+        for pig, least, since in taken:
+            feed = since["feed"].mean() - least["feed"] if len(taken) == 1 else None
+            out[pig] = (n_end - least["n"], feed)
+    return out
+
+
+def _new_tags(mon: Monitor, known: set[str]) -> pd.DataFrame:
+    """Tags first seen in the window that may be the new tag of a pig that is missing: it came
+    no later, and the weights fit. ``known``: tags that are explained already."""
+    s, d = mon.settings, mon.seen
+    rows = []
+    if d is not None and len(d):
+        d = d[~d["responder"].isin(known)]
+        gone = d[d["last"].dt.normalize() < s["end_date"]]
+        for _, n in d[d["came_later"] & (d["first"] >= s["start_date"])].iterrows():
+            for _, o in gone[(gone["last"] <= n["first"]) & (gone["responder"] != n["responder"])].iterrows():
+                days = (n["first"].normalize() - o["last"].normalize()).days
+                off = abs(n["weight_first"] - o["weight_last"] - GROWTH_KG * days)
+                if off <= SAME_PIG_KG + 0.5 * days:      # False without weights
+                    rows.append(dict(new=n["responder"], location=n["location_first"], first=n["first"].normalize(),
+                                     old=o["responder"], old_location=o["location_last"], last=o["last"].normalize(),
+                                     weight_old=o["weight_last"], weight_new=n["weight_first"], days=days,
+                                     _far=o["location_last"] != n["location_first"], _off=off))
+    if not rows:
+        return pd.DataFrame(columns=NEW_TAG_COLS)
+    out = pd.DataFrame(rows).sort_values(["new", "_far", "_off"], kind="stable")
+    return out.groupby("new", sort=False).head(3)[NEW_TAG_COLS].reset_index(drop=True)
+
+
+def _came_from(mon: Monitor) -> dict[str, str]:
+    end = mon.settings["end_date"]
+    out = {}
+    for _, m in mon.moves.iterrows():
+        if m["kind"] == "moved":
+            d = (end - m["date"]).days
+            out[m["responder"]] = f"{f'{d} 天前' if d else '当天'}从 {m['location_from']} 调来"
+        else:
+            out[m["responder"]] = "这几天去过 " + "、".join(natural_order(re.split("[>+]", m["path"])))
+    return out
+
+
 # ---- the alerts ------------------------------------------------------------------------------
 
 def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = PIG_DROP_PCT,
-          gone_days: int = GONE_DAYS, end_note: str = "") -> Watch:
+          gone_days: int = GONE_DAYS, end_note: str = "",
+          retags: Retags | None = None) -> Watch:
     s = mon.settings
     end = s["end_date"]
-    removed = set(removed or ())
+    retags = retags or Retags()
+    removed = {retags.now(r) for r in removed or ()}
     rows: list[dict] = []
     st = mon.stations.sort_values(["location", "date"])
     pig_sum = mon.pig_summary
     pigs_at = pig_sum[~pig_sum["responder"].isin(removed)].groupby("location").size()
     affected: dict = {}
+    vis = mon.visits[mon.visits["identified"]]
+    today = vis[vis["date"] == end]
+    now = dict(zip(pig_sum["responder"], pig_sum["location"])) | dict(zip(mon.moves["responder"], mon.moves["location"]))
+    last_day = vis.groupby("responder")["date"].max()
+    came_from = _came_from(mon)
 
     def add(level, typ, loc, msg, value=np.nan, days=1, pig=None):
         rows.append(dict(level=level, type=typ, location=loc, responder=pig, value=float(value),
                          days=int(days), message=msg))
+
+    emptied = set()
+
+    def empty(loc, left, since) -> None:
+        emptied.add(loc)
+        to = "、".join(natural_order(now[p] for p in left if now[p] != loc))
+        add("absent", "station_empty", loc, f"{since}，站上的猪已调走（{len(left)} 头" + (f"，现在在 {to}" if to else "") + "）")
 
     # stations -------------------------------------------------------------------------------
     silent = set()
@@ -195,6 +309,13 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
         if len(last) and last["n_visits"].iloc[0] == 0:
             d = _run_length(g["n_visits"] == 0)
             n = int(pigs_at.get(loc, 0))
+            at = vis[(vis["location"] == loc) & ~vis["responder"].isin(removed)]
+            left = {p for p in at["responder"] if now.get(p, loc) != loc}
+            # the pigs that were there until the station fell silent
+            until = set(at.loc[at["date"] >= end - pd.Timedelta(days=d), "responder"])
+            if left and len(until - left) <= NOT_SEEN_YET * len(until & left):
+                empty(loc, left, f"已 {d} 天没有访问" if d > 1 else "当天没有访问")
+                continue
             silent.add(loc)
             affected[loc] = n
             add("danger", "station_down", loc, "全天没有访问" + (f"（站上 {n} 头猪）" if n else "")
@@ -203,6 +324,14 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
         loc = gp["location"]
         usual = f"，平时最长 {gp['usual']:.1f} 小时" if gp["usual"] is not None else ""
         if gp["to_end"]:
+            here = set(today.loc[today["location"] == loc, "responder"]) - removed
+            later = today[(today["entry_time"] > gp["start"]) & (today["location"] != loc)]
+            left = here & set(later["responder"])
+            if left and len(here - left) <= NOT_SEEN_YET * len(left):
+                for p in left:
+                    now[p] = later.loc[later["responder"] == p, "location"].iloc[-1]
+                empty(loc, left, f"从 {gp['start']:%H:%M} 起没有记录")
+                continue
             n = int(pigs_at.get(loc, 0))
             silent.add(loc)
             affected[loc] = n
@@ -213,20 +342,45 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
             add("warning", "station_gap", loc,
                 f"{gp['start']:%H:%M}–{gp['stop']:%H:%M} 没有记录（{gp['hours']:.1f} 小时{usual}）",
                 gp["hours"])
+
+    # pigs that did not come: moved just now, lost the tag, or really missing
+    missing = {r["responder"]: (r["location"], int(r["days_since_visit"])) for _, r in pig_sum.iterrows()
+               if r["status"] == "no_visit" and r["responder"] not in removed and r["location"] not in silent}
+    maybe = {}
+    if "responder_raw" in mon.visits.columns:
+        x = mon.visits[(mon.visits["date"] == end) & ~mon.visits["identified"]]
+        for pig, g in x.groupby(x["responder_raw"].str.strip()):
+            if pig in missing and (g["location"] != missing[pig][0]).all():
+                maybe[pig] = (g["location"].iloc[-1], len(g))
+    new_tags = _new_tags(mon, {t for t in retags.tags if retags.now(t) != t} | removed)
+    # a registered tag is not new, but the pig can lose that one as well
+    new_tags = new_tags[~new_tags["new"].isin(retags.tags)].reset_index(drop=True)
+    by_old = new_tags.groupby("old")["new"].agg(lambda t: "、".join(t)).to_dict()
+    lost = _lost_tags(mon, {p: m for p, m in missing.items() if p not in maybe and p not in by_old})
+
+    # on a day that pigs change stations they eat a part of the day's feed at each
+    n_at = today.groupby("responder")["location"].nunique()
+    between = set(n_at.index[n_at > 1])
+
     for loc, g in st.groupby("location", sort=False):
-        if loc in silent:
+        if loc in silent or loc in emptied:
             continue
         last = g[g["date"] == end]
         if not len(last) or last["n_visits"].iloc[0] == 0:
             continue
         r = last.iloc[0]
-        if r["pct_unidentified"] > s["max_unidentified_pct"]:
+        extra = max((n for p, (n, _) in lost.items() if missing[p][0] == loc), default=0)
+        if r["pct_unidentified"] > s["max_unidentified_pct"] \
+                and 100 * (r["n_unidentified"] - extra) / r["n_visits"] > s["max_unidentified_pct"]:
             d = _run_length((g["n_visits"] > 0) & (g["pct_unidentified"] > s["max_unidentified_pct"]))
             add("warning", "unidentified", loc,
                 f"{r['pct_unidentified']:.1f}% 的访问没读到耳标（{int(r['n_unidentified'])}/{int(r['n_visits'])}）"
                 + (f"，已连续 {d} 天" if d > 1 else "") + "：检查耳标和天线", r["pct_unidentified"], d)
         prev = g[(g["date"] < end) & (g["n_visits"] > 0)]["feed_per_pig_kg"].mean()
         x = r["feed_per_pig_kg"]
+        here = today[today["location"] == loc]
+        if between & set(here["responder"]):
+            x = (here[~here["responder"].isin(between)].groupby("responder")["feed_intake"].sum() / 1000).mean()
         if pd.notna(prev) and prev > 0 and pd.notna(x) and x < (1 - s["max_feed_drop_pct"] / 100) * prev:
             add("warning", "feed_drop", loc,
                 f"头均采食 {x:.2f} kg，比前几天平均（{prev:.2f} kg）低 {100 * (1 - x / prev):.0f}%：检查下料和料槽",
@@ -240,20 +394,33 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
         if pig in removed or loc in silent:
             continue
         g = by_pig.get(pig)
+        note = f"；{came_from[pig]}" if pig in came_from else ""
         if r["status"] == "no_visit":
             d = int(r["days_since_visit"])
+            if pig in by_old:
+                note += f"；可能已补打新耳标 {by_old[pig]}，确认后写进{RETAG_FILE}"
             wt = "" if pd.isna(r["last_weight_kg"]) else f"（最后体重 {r['last_weight_kg']:.1f} kg）"
-            if d > gone_days:
-                add("absent", "pig_absent", loc, f"已 {d} 天没有访问{wt}：如果已离场，请加入离场名单",
+            if pig in maybe:
+                to, n = maybe[pig]
+                add("warning", "pig_maybe_moved", loc, f"当天没来这台站，只在 {to} 出现 {n} 次：可能刚调到 {to}，也可能是误读，明天再看",
+                    d, d, pig)
+            elif pig in lost:
+                n, feed = lost[pig]
+                add("danger", "pig_tag_lost", loc,
+                    f"{f'已 {d} 天' if d > 1 else '当天'}没有访问，同时这台站每天多出约 {n:.0f} 次没读到耳标的访问"
+                    + (f"（采食约 {feed:.1f} kg/天，估计值）" if feed is not None and feed > 0 else "")
+                    + f"：检查耳标，补打后写进{RETAG_FILE}{wt}{note}", d, d, pig)
+            elif d > gone_days:
+                add("absent", "pig_absent", loc, f"已 {d} 天没有访问{wt}" + ("" if pig in by_old else "：如果已离场，请加入离场名单") + note,
                     d, d, pig)
             else:
-                add("danger", "pig_no_visit", loc, f"已 {d} 天没有访问{wt}" if d > 1 else f"当天没有访问{wt}",
+                add("danger", "pig_no_visit", loc, f"已 {d} 天没有访问{wt}{note}" if d > 1 else f"当天没有访问{wt}{note}",
                     d, d, pig)
         elif r["status"] == "low_feed":
             d = _run_length(g["status"] == "low_feed") if g is not None else 1
             add("warning", "pig_low_feed", loc,
                 f"采食 {r['last_feed_kg']:.2f} kg（低于 {s['low_feed_kg']:g} kg）"
-                + (f"，已连续 {d} 天" if d > 1 else ""), r["last_feed_kg"], d, pig)
+                + (f"，已连续 {d} 天" if d > 1 else "") + note, r["last_feed_kg"], d, pig)
         elif g is not None and pig_drop_pct > 0:
             before = g[(g["date"] < end) & (g["n_visits"] > 0)].tail(PIG_DROP_DAYS)["feed_kg"]
             x = r["last_feed_kg"]
@@ -261,7 +428,7 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
                     and x < (1 - pig_drop_pct / 100) * before.mean():
                 b = before.mean()
                 add("warning", "pig_feed_drop", loc,
-                    f"采食 {x:.2f} kg，比前 {len(before)} 天平均（{b:.2f} kg）低 {100 * (1 - x / b):.0f}%",
+                    f"采食 {x:.2f} kg，比前 {len(before)} 天平均（{b:.2f} kg）低 {100 * (1 - x / b):.0f}%{note}",
                     x, 1, pig)
 
     out = pd.DataFrame(rows, columns=COLS)
@@ -278,7 +445,8 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     behind = (pd.Timestamp(_dt.date.today()) - s["data_last_date"]).days if pd.notna(s["data_last_date"]) else 0
     found = int(pig_sum["responder"].isin(removed).sum())
     return Watch(alerts=out, end_note=end_note, behind_days=int(behind), removed=removed,
-                 removed_found=found, affected=affected, pig_drop_pct=pig_drop_pct)
+                 removed_found=found, affected=affected, pig_drop_pct=pig_drop_pct,
+                 retags=retags, retag_problems=list(retags.problems), new_tags=new_tags, came_from=came_from)
 
 
 def alerts_table(w: Watch) -> pd.DataFrame:

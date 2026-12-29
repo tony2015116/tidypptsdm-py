@@ -18,7 +18,7 @@ import pandas as pd  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap, to_hex  # noqa: E402
 
 from ._messages import Abort, local_verbose, msg  # noqa: E402
-from ._monitor import Monitor, _pick_locations, natural_order  # noqa: E402
+from ._monitor import Monitor, _pick_locations, natural_order, station_pig_days  # noqa: E402
 
 PLOT_TYPES = ("trend", "intake", "weight", "hours")
 CM = 1 / 2.54
@@ -135,7 +135,7 @@ def _plot_trend(mon: Monitor, loc: str) -> StationPlot:
     colours = OKABE[:6] + ["#1B2A4A"]
     width, height = _plot_width(s["days"]), 3.2 * len(TREND) + 3
     fig, axes = plt.subplots(len(TREND), 1, sharex=True, figsize=(width * CM, height * CM))
-    band = mon.pigs[(mon.pigs["location"] == loc) & mon.pigs["weight_kg"].notna()] \
+    band = station_pig_days(mon.visits[mon.visits["location"] == loc]).dropna(subset=["weight_kg"]) \
         .groupby("date")["weight_kg"].agg(["min", "max"])
     for ax, (col, label), colour in zip(axes, TREND, colours):
         _style(ax)
@@ -162,7 +162,7 @@ def _plot_trend(mon: Monitor, loc: str) -> StationPlot:
 def _plot_intake(mon: Monitor, loc: str) -> StationPlot:
     s = mon.settings
     title = f"Station {loc} - feed intake per pig"
-    d = mon.pigs[(mon.pigs["location"] == loc) & (mon.pigs["n_visits"] > 0)]
+    d = station_pig_days(mon.visits[mon.visits["location"] == loc])
     if len(d) == 0:
         return _empty(loc, "intake", title, "No identified pig in the window")
     pigs = natural_order(d["responder"])

@@ -156,6 +156,10 @@ class App:
                                                                          sticky="w", **pad)
         ttk.Label(f_set, text="死亡、淘汰或转出的猪：写进名单后不再报警（名单在结果文件夹里）",
                   foreground="#667085").grid(row=5, column=2, columnspan=4, sticky="w", **pad)
+        ttk.Button(f_set, text="换耳标登记…", command=self.edit_retags).grid(row=6, column=0, columnspan=2,
+                                                                        sticky="w", **pad)
+        ttk.Label(f_set, text="掉了耳标、补打新耳标的猪：登记后新旧耳标号按一头猪算",
+                  foreground="#667085").grid(row=6, column=2, columnspan=4, sticky="w", **pad)
         ttk.Label(f_set, text="截止日期").grid(row=4, column=0, sticky="w", **pad)
         ttk.Entry(f_set, textvariable=self.v_end, width=12).grid(row=4, column=1, sticky="w", **pad)
         ttk.Label(f_set, text="留空 = 数据的最后一天；回看历史时填，如 2025-01-10",
@@ -373,17 +377,24 @@ class App:
 
     def edit_removed(self) -> None:
         from ._watch import ensure_removed_file
+        self._edit_list("离场猪名单", ensure_removed_file, "每行写一个耳标号")
+
+    def edit_retags(self) -> None:
+        from ._retag import ensure_retag_file
+        self._edit_list("换耳标登记", ensure_retag_file, "每补打一次写一行：旧耳标号 新耳标号 日期")
+
+    def _edit_list(self, name: str, ensure, how: str) -> None:
         out = self.v_out.get().strip()
         if not out:
-            self._error("请先选择结果文件夹：离场猪名单保存在结果文件夹里。")
+            self._error(f"请先选择结果文件夹：{name}保存在结果文件夹里。")
             return
         try:
-            f = ensure_removed_file(out)
+            f = ensure(out)
         except OSError as e:
-            self._error(f"无法创建离场猪名单：{e}")
+            self._error(f"无法创建{name}：{e}")
             return
         open_path(f)
-        self.status.set(f"在记事本里每行写一个耳标号，保存后下次运行生效：{f}")
+        self.status.set(f"在记事本里{how}，保存后下次运行生效：{f}")
 
     def open_report(self) -> None:
         if self.last_report and self.last_report.exists():

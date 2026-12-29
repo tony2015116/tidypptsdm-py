@@ -366,6 +366,87 @@ PIG_COLS = ["location", "responder", "date", "n_visits", "feed_kg", "occupation_
             "weight_kg", "status"]
 
 
+def _identified_in(v: pd.DataFrame, win: Window) -> pd.DataFrame:
+    """The identified visits of the window, also those at stations not in test."""
+    return v[v["identified"] & v["location"].notna() & (v["date"] >= win.start) & (v["date"] <= win.end)]
+
+
+def _daily_station(w: pd.DataFrame) -> pd.DataFrame:
+    """The station of each pig on each day: most visits (ties: the last visit), in order of days."""
+    g = w.groupby(["responder", "date", "location"])["entry_time"].agg(["size", "max"]).reset_index()
+    return g.sort_values(["responder", "date", "size", "max"], kind="stable") \
+        .drop_duplicates(["responder", "date"], keep="last")[["responder", "date", "location"]]
+
+
+def _days_without_tag(v: pd.DataFrame) -> pd.MultiIndex:
+    """(pig, day) between the last visit with one transponder and the first with the next."""
+    out = []
+    if "responder_raw" in v.columns:
+        d = v[v["identified"]]
+        raw = d["responder_raw"].str.strip()
+        d = d.assign(raw=raw)[d["responder"].isin(d.loc[raw != d["responder"], "responder"])]
+        for pig, g in d.sort_values("entry_time", kind="stable").groupby("responder"):
+            tag, day = g["raw"].tolist(), g["date"].tolist()
+            for i in range(1, len(tag)):
+                if tag[i] != tag[i - 1]:
+                    out += [(pig, x) for x in pd.date_range(day[i - 1], day[i], freq="D")[1:-1]]
+    return pd.MultiIndex.from_tuples(out, names=["responder", "date"]) if out else \
+        pd.MultiIndex.from_arrays([[], pd.DatetimeIndex([])], names=["responder", "date"])
+
+
+MOVE_COLS = ["responder", "kind", "path", "location_from", "location", "date", "feed_before_kg",
+             "feed_after_kg", "in_test"]
+
+
+def _moves_table(v: pd.DataFrame, win: Window) -> pd.DataFrame:
+    """Pigs seen at more than one station in the window. ``kind``: ``"moved"``, with the first
+    ``date`` at its ``location``, or ``"several"`` when it goes to and fro between stations."""
+    w = _identified_in(v, win)
+    n = w.groupby("responder")["location"].nunique()
+    w = w[w["responder"].isin(n.index[n > 1])]
+    feed = w.groupby(["responder", "date"])["feed_intake"].sum(min_count=0) / 1000
+    rows = []
+    for pig, g in _daily_station(w).groupby("responder"):
+        turn = g[g["location"] != g["location"].shift()]
+        path = turn["location"].tolist()
+        now, day = path[-1], turn["date"].iloc[-1]
+        row = dict(responder=pig, location=now, in_test=bool(win.in_test(g["location"], g["date"]).iloc[-1]))
+        if len(path) > 1 and len(set(path)) == len(path):
+            f = feed[pig]
+            row |= dict(kind="moved", path=">".join(path), location_from=path[-2], date=day,
+                        feed_before_kg=f[f.index < day].mean(), feed_after_kg=f[f.index >= day].mean())
+        else:
+            row |= dict(kind="several", location_from=None, date=pd.NaT,
+                        path=">".join(path) if len(path) > 1
+                        else "+".join(natural_order(w.loc[w["responder"] == pig, "location"])))
+        rows.append(row)
+    res = pd.DataFrame(rows, columns=MOVE_COLS)
+    res["date"] = pd.to_datetime(res["date"])
+    return _round_cols(_order_natural(res, ["location", "responder"])) if len(res) else res
+
+
+def _sightings(v: pd.DataFrame, win: Window) -> pd.DataFrame:
+    """Per pig in the data up to the last day: first and last visit, with station and weight."""
+    d = v[v["identified"] & v["location"].notna() & (v["date"] <= win.end)].sort_values("entry_time", kind="stable")
+    g = d.groupby("responder")
+    res = pd.DataFrame({"first": g["entry_time"].first(), "last": g["entry_time"].last(),
+                        "location_first": g["location"].first(), "location_last": g["location"].last()})
+    day = d.dropna(subset=["weight"]).groupby(["responder", "date"])["weight"].median().groupby("responder")
+    res["weight_first"], res["weight_last"] = day.first(), day.last()
+    # was the station recording before the pig came?
+    since = v[v["location"].notna()].groupby("location")["date"].min()
+    res["came_later"] = res["first"].dt.normalize() > res["location_first"].map(since)
+    return res.reset_index()
+
+
+def station_pig_days(visits: pd.DataFrame) -> pd.DataFrame:
+    """What each pig ate and weighed per station and day, where it really was."""
+    w = visits[visits["identified"]]
+    g = w.groupby(["location", "responder", "date"])
+    return _round_cols(pd.DataFrame({"n_visits": g.size(), "feed_kg": g["feed_intake"].sum(min_count=0) / 1000,
+                                     "weight_kg": g["weight"].median()}).reset_index())
+
+
 def _pig_table(v: pd.DataFrame, win: Window, low_feed_kg: float) -> pd.DataFrame:
     w = _window_visits(v, win)
     w = w[w["identified"]]
@@ -374,16 +455,22 @@ def _pig_table(v: pd.DataFrame, win: Window, low_feed_kg: float) -> pd.DataFrame
             PIG_COLS, [object, object, "datetime64[ns]", int, float, float, float, object])})
         res.attrs["pptm_table"] = "pigs"
         return res
-    # main station: most visits in the window (ties: first seen)
-    cnt = w.groupby(["responder", "location"], sort=False).size().rename("N").reset_index()
-    cnt = cnt.sort_values("N", ascending=False, kind="stable")
-    main = cnt.drop_duplicates("responder")[["responder", "location"]]
+    # the station where the pig is now; a pig that went to a station not in test is not monitored
+    every = _identified_in(v, win)
+    main = _daily_station(every).drop_duplicates("responder", keep="last")
+    main = main.loc[win.in_test(main["location"], main["date"]), ["responder", "location"]]
+    if len(main) == 0:
+        return _pig_table(v.iloc[:0], win, low_feed_kg)
     first = v[v["identified"] & v["date"].notna() & win.in_test(v["location"], v["date"])] \
         .groupby("responder")["date"].min()
     pigs = main.assign(start=main["responder"].map(first).clip(lower=win.start))
     rows = [pd.DataFrame({"responder": r, "location": l, "date": pd.date_range(s, win.end, freq="D")})
             for r, l, s in zip(pigs["responder"], pigs["location"], pigs["start"])]
     grid = pd.concat(rows, ignore_index=True)
+    key = ["responder", "date"]
+    # days that the pig only came to a station not in test: not a day without visits
+    other = pd.MultiIndex.from_frame(every[key]).difference(pd.MultiIndex.from_frame(w[key]))
+    grid = grid[~pd.MultiIndex.from_frame(grid[key]).isin(other)]
     g = w.groupby(["responder", "date"])
     pd_ = pd.DataFrame({
         "n_visits": g.size(),
@@ -398,6 +485,9 @@ def _pig_table(v: pd.DataFrame, win: Window, low_feed_kg: float) -> pd.DataFrame
     res["n_visits"] = res["n_visits"].astype(int)
     res["status"] = np.where(res["n_visits"] == 0, "no_visit",
                              np.where(res["feed_kg"] < low_feed_kg, "low_feed", "ok"))
+    bare = pd.MultiIndex.from_frame(res[key]).isin(_days_without_tag(v)) & none
+    res.loc[bare, ["feed_kg", "occupation_min"]] = np.nan      # it ate, but nobody knows how much
+    res.loc[bare, "status"] = "no_tag"
     res = res[PIG_COLS]
     res = _order_natural(res, ["location", "responder"], ["date"])
     res = _round_cols(res)
@@ -553,6 +643,9 @@ class Monitor:
         alerts: The alerts of the last day.
         visits: The visits of the window.
         settings: The arguments, the window and the station type.
+        moves: Pigs seen at more than one station in the window: ``path``,
+            the station now and since when, feed intake per day before and after.
+        seen: First and last visit of each pig.
     """
 
     stations: pd.DataFrame
@@ -563,6 +656,8 @@ class Monitor:
     alerts: pd.DataFrame
     visits: pd.DataFrame
     settings: dict = field(default_factory=dict)
+    moves: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=MOVE_COLS))
+    seen: pd.DataFrame | None = None
 
     def summary_lines(self) -> list[tuple[str, str]]:
         s = self.settings
@@ -705,7 +800,8 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
             max_unidentified_pct=max_unidentified_pct, max_feed_drop_pct=max_feed_drop_pct,
             iqr_k=iqr_k, start_dates={l: d for l, d in win.starts.items() if l in set(stations["location"])},
             created=pd.Timestamp.now(),
-            data_last_date=v["date"].max(), stale_note=_stale_note(v, end_date)))
+            data_last_date=v["date"].max(), stale_note=_stale_note(v, end_date)),
+                      moves=_moves_table(v, win), seen=_sightings(v, win))
         if mon.settings["stale_note"]:
             msg(mon.settings["stale_note"], "warning")
         mon.print_summary()
@@ -780,10 +876,11 @@ def monitor_pigs(data, days: int = 7, end_date=None, low_feed_kg: float = 0.5,
 
     One row per pig and day, from the first day the pig was seen (or the
     start of the window) to the last day. A day without visit is kept with
-    ``status = "no_visit"``. Columns: ``location`` (station with most visits
-    in the window), ``responder``, ``date``, ``n_visits``, ``feed_kg``,
+    ``status = "no_visit"``. Columns: ``location`` (the station where the pig is
+    now: most visits on its last day), ``responder``, ``date``, ``n_visits``, ``feed_kg``,
     ``occupation_min``, ``weight_kg`` (median of the day) and ``status``
-    (``"no_visit"``, ``"low_feed"`` or ``"ok"``).
+    (``"no_visit"``, ``"low_feed"``, ``"ok"``, or ``"no_tag"``: between two
+    transponders, see ``retags`` of [prep_visits()][tidypptsdm.prep_visits]).
     """
     with local_verbose(verbose):
         low_feed_kg = _check_number(low_feed_kg, "low_feed_kg")

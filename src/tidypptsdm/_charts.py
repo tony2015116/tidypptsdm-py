@@ -12,7 +12,7 @@ from importlib import resources
 import numpy as np
 import pandas as pd
 
-from ._monitor import Monitor, _fmt_date, natural_order
+from ._monitor import Monitor, _fmt_date, natural_order, station_pig_days
 
 TREND_COLS = ("n_pigs", "n_visits", "pct_unidentified", "occupation_h", "feed_kg", "feed_per_pig_kg", "weight_kg")
 HOUR_COLS = ("n_visits", "occupation_min", "feed_kg")
@@ -49,8 +49,9 @@ def chart_data(mon: Monitor, locs: list[str]) -> dict[str, dict]:
         return dict(iter(d.groupby("location", sort=False)))
 
     weighed = mon.visits[mon.visits["identified"] & mon.visits["weight"].notna()]
-    stations, pigs, hours, weights = map(by_station, (mon.stations, mon.pigs, mon.hours, weighed))
-    status = by_station(mon.pig_summary)
+    stations, pigs, hours, weights = map(by_station, (mon.stations, station_pig_days(mon.visits), mon.hours, weighed))
+    now = dict(zip(mon.moves["responder"], mon.moves["location"]))
+    status = dict(zip(mon.pig_summary["responder"], mon.pig_summary["status"]))
     out = {}
     for loc in locs:
         # a station whose test began in the window: its charts begin that day
@@ -66,12 +67,10 @@ def chart_data(mon: Monitor, locs: list[str]) -> dict[str, dict]:
             w = p.dropna(subset=["weight_kg"]).groupby("date")["weight_kg"].agg(["min", "max"]).reindex(days)
             if w["min"].notna().any():
                 c["band"] = [_numbers(w["min"]), _numbers(w["max"])]
-            came = p[p["n_visits"] > 0]
-            if len(came):
-                kg = came.pivot_table(index="date", columns="responder", values="feed_kg", aggfunc="sum").reindex(days)
-                st = status[loc].set_index("responder")["status"]
-                c["pigs"] = [{"id": r, "status": st.get(r), "kg": _numbers(kg[r].fillna(0) if r in kg else [0] * len(days))}
-                             for r in natural_order(came["responder"])]
+            kg = p.pivot_table(index="date", columns="responder", values="feed_kg", aggfunc="sum").reindex(days)
+            # a pig that lives at another station now: say where
+            c["pigs"] = [{"id": r, "status": status.get(r), "kg": _numbers(kg[r].fillna(0) if r in kg else [0] * len(days))}
+                         | ({"now": now[r]} if now.get(r, loc) != loc else {}) for r in natural_order(p["responder"])]
         if loc in weights:
             c["boxes"] = [_box(g["weight"].to_numpy(dtype=float), day_no[d])
                           for d, g in weights[loc].groupby("date") if d in day_no]
