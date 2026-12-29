@@ -7,6 +7,7 @@ import tidypptsdm as tp
 from tidypptsdm import _export
 from tidypptsdm._export import Batch, batch_of, export_zh
 from tidypptsdm._prep import prep_visits
+from tidypptsdm._retag import parse_retags
 from tidypptsdm._zh import ListSink
 
 
@@ -26,7 +27,8 @@ def run(data, out, **args):
 
 
 def read(folder):
-    text = {"responder": str, "Tag": str, "responder_raw": str, "location": str, "测定站": str, "耳标号": str, "原耳标号": str}
+    text = {"responder": str, "Tag": str, "responder_raw": str, "location": str, "测定站": str, "耳标号": str, "当天耳标号": str,
+            "现在耳标号": str, "最初耳标号": str, "responder_now": str, "responder_first": str}
     return (pd.read_csv(folder / "访问明细" / "访问明细.csv", dtype=text),
             pd.read_csv(folder / "每头猪每天.csv", dtype=text))
 
@@ -59,8 +61,9 @@ def test_moved_misread_and_retagged_pigs(tmp_path, moved):
     data, out = write(tmp_path / "raw", raw), tmp_path / "out"
     out.mkdir()
     (out / "换耳标.txt").write_text(f"{old} 99001 2024-04-01\n", encoding="utf-8")
-    (folder,), log = run(data, out, end="2100-01-01")
+    (folder,), log = run(data, out, end="2100-01-01", tags="now")
     v, d = read(folder)
+    assert folder.name.endswith("_现在耳标号")
     # the visits, read by a package that knows nothing of 换耳标.txt, are those of the monitor
     a = prep_visits(tp.read_station(data, verbose=0), verbose=0, retags=[(old, "99001", "2024-04-01")])
     b = prep_visits(tp.read_station(folder / "访问明细", verbose=0), verbose=0)
@@ -77,7 +80,52 @@ def test_moved_misread_and_retagged_pigs(tmp_path, moved):
     feed = a[a["identified"]].groupby(["responder", a["date"].dt.strftime("%Y-%m-%d")])["feed_intake"].sum() / 1000
     got = d.set_index(["耳标号", "日期"])["采食量（kg）"]
     assert len(got) == len(feed) and (got - feed.rename_axis(["耳标号", "日期"])).abs().max() < 0.001
-    assert set(d.loc[d["耳标号"] == "99001", "原耳标号"]) == {old, "99001"}
+    assert set(d.loc[d["耳标号"] == "99001", "当天耳标号"]) == {old, "99001"}
+    assert set(d.loc[d["耳标号"] == "99001", "最初耳标号"]) == {old}
+    # the same with the first tags: only the names differ
+    (folder,), log = run(data, out, end="2100-01-01")
+    v1, d1 = read(folder)
+    pd.testing.assert_frame_equal(v1.drop(columns="responder_now").replace({"responder": {old: "99001"}}),
+                                  v.drop(columns="responder_first"))
+    assert "99001" not in set(v1["responder"]) and set(v1.loc[v1["responder"] == old, "responder_now"]) == {"99001"}
+    assert set(d1.loc[d1["耳标号"] == old, "现在耳标号"]) == {"99001"} and len(d1) == len(d)
+    assert "1 头猪补打过耳标，耳标号写最初的" in log
+
+
+def test_first_tag():
+    lost_twice = parse_retags("100 200 2024-03-01\n200 300 2024-04-01")
+    assert [lost_twice.first(t) for t in ("300", "77")] == ["100", "77"]
+    undated = parse_retags("100 200\n200 300")
+    assert undated.first("300") == "100"
+    # 200 was lost by the pig of 100, and later put on the pig that wore 500
+    again = parse_retags("100 200 2024-03-01\n200 300 2024-04-01\n500 200 2024-05-01")
+    assert again.first("300") == "100" and again.first("200") == "500" and not again.shared()
+    # ... or the first pig died with it: no line says that it has another
+    assert parse_retags("100 200 2024-03-01\n500 200 2024-05-01").shared() == [("200", "100", "500")]
+
+
+def test_old_tag_on_another_pig(tmp_path):
+    """Pig A gets a new tag; its old one is put on a pig that had none before."""
+    raw = tp.load_example("nedap").astype({"location": str, "responder": str, "visit_time": str})
+    day = raw["visit_time"].str[:10]
+    a, b = raw.loc[(raw["location"] == "101") & (raw["responder"].str.len() > 3), "responder"].value_counts().index[:2]
+    raw = raw[~((raw["responder"] == b) & (day < "2024-04-10"))]
+    day = raw["visit_time"].str[:10]
+    was_a, was_b = raw["responder"] == a, raw["responder"] == b
+    raw.loc[was_a & (day > "2024-04-01"), "responder"] = "99001"
+    raw.loc[was_b, "responder"] = a
+    data, out = write(tmp_path / "raw", raw), tmp_path / "out"
+    out.mkdir()
+    (out / "换耳标.txt").write_text(f"{a} 99001 2024-04-01\n", encoding="utf-8")
+    (folder,), log = run(data, out, end="2100-01-01")
+    v, d = read(folder)
+    n = v["responder"].value_counts()
+    assert (n[a], n[f"{a}-2"]) == (was_a.sum(), was_b.sum())
+    assert set(v.loc[v["responder"] == f"{a}-2", "responder_now"]) == {a}
+    assert f"写成 {a}-2" in log and not d.duplicated(["耳标号", "日期"]).any()
+    # the second pig has the same number when only its days are exported
+    (folder,), _ = run(data, out, start="2024-05-01")
+    assert {a, f"{a}-2"} <= set(read(folder)[0]["responder"])
 
 
 def test_days_agree_with_the_monitor(tmp_path):
