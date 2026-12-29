@@ -74,3 +74,5 @@
 | `Hours visits`、`Hours feed kg` | 最后一天每小时 | （蓝色色阶） |
 
 `format="csv"` 则写出 6 个 CSV 文件（`monitor_alerts.csv` 等），带 BOM，Excel 直接打开不乱码。
+
+桌面程序写出同样的表，但工作表名、列名和状态是中文，例如 `Pig days` 是“每头猪每天”，CSV 文件名是 `monitor_警报.csv` 等。

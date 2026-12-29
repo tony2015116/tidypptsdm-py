@@ -122,3 +122,65 @@ def test_quiet_command_line_prints_nothing(exports, tmp_path, capsys):
     assert main(["run", str(exports), "--out", str(tmp_path), "-q"]) == 0
     out = capsys.readouterr()
     assert out.err == "" and out.out == ""
+
+
+# ---- the tables of the app ----------------------------------------------------------------
+
+ENGLISH = r"[A-Za-z_]{2,}"
+
+
+def _words(values):
+    """English words in the texts, apart from the unit."""
+    import re
+    return {m for v in values if isinstance(v, str) for m in re.findall(ENGLISH, v) if m != "kg"}
+
+
+@pytest.fixture(scope="module")
+def tables(nedap_like, tmp_path_factory):
+    from tidypptsdm._tables_zh import write_tables_zh
+    from tidypptsdm._watch import watch
+    d = tmp_path_factory.mktemp("tables")
+    w = watch(nedap_like)
+    return (write_tables_zh(nedap_like, w, d / "zh"), write_tables_zh(nedap_like, w, d / "zh", format="csv"),
+            tp.write_monitor_tables(nedap_like, d / "en", verbose=0))
+
+
+def test_workbook_of_the_app_is_chinese(tables):
+    from openpyxl import load_workbook
+    zh, en = load_workbook(tables[0]), load_workbook(tables[2])
+    assert zh.sheetnames[:3] == ["警报", "测定站", "访问次数"] and len(zh.sheetnames) == 16
+    assert not _words(zh.sheetnames)
+    for ws in zh:
+        assert not _words(c for row in ws.iter_rows(values_only=True) for c in row), ws.title
+    status = {c.value for c in zh["每头猪每天"]["H"][1:]}
+    assert {"正常", "未访问"} <= status
+    # the same numbers, dates, scales and frozen columns as the English workbook
+    words = {"正常": "ok", "未访问": "no_visit", "低采食": "low_feed", "无耳标": "no_tag"}
+    for a, b in list(zip(zh, en))[1:]:
+        assert [[words.get(v, v) for v in r] for r in a.iter_rows(min_row=2, values_only=True)] == \
+            [list(r) for r in b.iter_rows(min_row=2, values_only=True)], a.title
+        assert a.freeze_panes == b.freeze_panes
+        assert [str(r.sqref) for r in a.conditional_formatting] == [str(r.sqref) for r in b.conditional_formatting]
+    assert zh["测定站"]["B2"].number_format == en["Stations"]["B2"].number_format == "yyyy-mm-dd"
+
+
+def test_csv_files_of_the_app_are_chinese(tables):
+    assert [f.name for f in tables[1]] == ["monitor_警报.csv", "monitor_测定站.csv", "monitor_各栋.csv",
+                                           "monitor_猪汇总.csv", "monitor_每头猪每天.csv", "monitor_分小时.csv"]
+    for f in tables[1]:
+        assert not _words([f.read_text(encoding="utf-8-sig")]), f.name
+    assert pd.read_csv(tables[1][1])["日期"].str.fullmatch(r"\d{4}-\d\d-\d\d").all()
+
+
+def test_every_column_has_a_chinese_name():
+    from tidypptsdm import _monitor as m
+    from tidypptsdm._tables_zh import COLUMN_ZH
+    cols = {*m.STATION_COLS, *m.HOUSE_COLS, *m.PIG_COLS, *m.SUMMARY_COLS, *m.HOUR_COLS, "total", "mean"}
+    assert cols == set(COLUMN_ZH)
+
+
+def test_errors_name_the_columns_in_chinese():
+    assert error_zh("Field 'feed_intake' in D:/x/a.csv has values that are not numbers: ['x']. Check the")[0] == \
+        "文件 a.csv 的“采食量”列有不是数字的值，例如 ['x']"
+    assert error_zh("a.csv has no column for required field(s): ['weight (weight|w)', 'duration or exit_time'].\n")[0] == \
+        "文件 a.csv 缺少必需的列：体重 (weight|w)、占用时间或出站时间"

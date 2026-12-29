@@ -450,7 +450,7 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
 
 
 def alerts_table(w: Watch) -> pd.DataFrame:
-    """The alerts with Chinese column names (sheet "Alerts" of the workbook)."""
+    """The alerts with Chinese column names (sheet 警报 of the workbook)."""
     a = w.alerts
     return pd.DataFrame({
         "级别": a["level"].map(LEVEL_ZH),
