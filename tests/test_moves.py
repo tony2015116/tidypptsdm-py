@@ -267,3 +267,24 @@ def test_report_without_moves_has_no_empty_tables(raw, tmp_path):
     mon, w = monitor(raw)
     html = write_report_zh(mon, w, tmp_path).read_text(encoding="utf-8")
     assert "换站的猪" not in html and "换耳标的猪" not in html and "可能补打了" not in html
+
+
+def test_a_station_whose_export_is_missing_is_not_a_stopped_station(raw):
+    d = raw[~((raw["location"] == "101") & (when(raw) >= END - D))]
+    mon, _ = monitor(d)
+    for missing, typ, level in ((lambda loc, day: loc == "101", "station_not_downloaded", "warning"),
+                                (lambda loc, day: loc == "101" and day < END, "station_down", "danger")):
+        w = watch(mon, not_downloaded=missing)
+        a = w.alerts[w.alerts["location"] == "101"]
+        assert list(a["type"]) == [typ] and list(a["level"]) == [level] and "已连续 2 天" in a["message"].iloc[0]
+        assert w.pig_status(mon)[P] == ("not_downloaded" if level == "warning" else "station_off")
+
+
+def test_the_report_says_that_an_export_is_missing(raw, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    raw[~((raw["location"] == "101") & (when(raw) >= END - D)) & (when(raw) < END)].to_csv(data / "a.csv", index=False)
+    sink = ListSink()
+    out = run_zh(data, tmp_path / "out", sink, not_downloaded=lambda loc, day: loc == "101")
+    assert "数据没下载到 1 台（101）" in sink.text and "全天没有访问" not in sink.text
+    assert "数据没下载到" in out["report"].read_text(encoding="utf-8")

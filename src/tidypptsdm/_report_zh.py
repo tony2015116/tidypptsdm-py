@@ -22,7 +22,7 @@ from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new
 from ._zh import _pigs_today
 
 STATUS_ZH = {"ok": "正常", "low_feed": "低采食", "no_visit": "未访问", "feed_drop": "采食骤降",
-             "absent": "长期未访问", "removed": "已离场", "station_off": "站停止记录", "danger": "严重", "warning": "警告",
+             "absent": "长期未访问", "removed": "已离场", "station_off": "站停止记录", "not_downloaded": "数据没下载到", "danger": "严重", "warning": "警告",
              "absent_level": "待确认", "no_tag": "无耳标", "tag_lost": "可能掉耳标", "maybe_moved": "可能刚换站"}
 
 
@@ -225,6 +225,8 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
     for r, stt in status.items():
         if stt == "station_off":
             notes.setdefault(r, "测定站当天没有完整记录，不单独报警")
+        elif stt == "not_downloaded":
+            notes.setdefault(r, "测定站当天的数据没有下载到，不单独报警")
 
     banners = []
     if w.end_note:

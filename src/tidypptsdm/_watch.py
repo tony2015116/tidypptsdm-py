@@ -11,6 +11,8 @@ desktop app is read every morning by the people in the barn, so it adds:
   that have not come for more than ``gone_days`` days are listed apart
   ("long absent": dead, culled or moved?), and pigs on the list of removed
   pigs are left out;
+* a station without visits whose export of that day could not be downloaded (tidyppt-station
+  knows) is not called a stopped station: nobody knows whether it recorded;
 * a pig that eats much less than on its own earlier days is an alert
   (``pig_drop_pct``), and the feed drop of a station compares the feed per
   pig, so that fewer pigs do not look like a drop;
@@ -46,10 +48,10 @@ GROWTH_KG = 0.9            # weight gain per day between an old tag and its new 
 SAME_PIG_KG = 3.0          # largest difference of the weights, plus half a kg per day between
 
 LEVELS = ("danger", "warning", "absent")
-TYPES = ("station_down", "station_stopped", "station_gap", "station_empty", "unidentified", "feed_drop",
+TYPES = ("station_down", "station_not_downloaded", "station_stopped", "station_gap", "station_empty", "unidentified", "feed_drop",
          "pig_tag_lost", "pig_no_visit", "pig_maybe_moved", "pig_low_feed", "pig_feed_drop", "pig_absent")
 COLS = ["level", "type", "location", "responder", "value", "days", "message"]
-TYPE_ZH = {"station_down": "全天没有访问", "station_stopped": "中途停止记录", "station_gap": "长时间没有记录",
+TYPE_ZH = {"station_down": "全天没有访问", "station_not_downloaded": "数据没下载到", "station_stopped": "中途停止记录", "station_gap": "长时间没有记录",
            "station_empty": "已空栏", "pig_tag_lost": "可能掉耳标", "pig_maybe_moved": "可能刚换站",
            "unidentified": "未识别过多", "feed_drop": "头均采食下降", "pig_no_visit": "没有访问",
            "pig_low_feed": "低采食", "pig_feed_drop": "采食骤降", "pig_absent": "长期未访问"}
@@ -74,6 +76,7 @@ class Watch:
     removed: set[str] = field(default_factory=set)
     removed_found: int = 0                # removed pigs that are in the data of the window
     affected: dict = field(default_factory=dict)   # stopped/down station -> pigs on it
+    not_downloaded: set[str] = field(default_factory=set)   # of these, the stations without the day's export
     pig_drop_pct: float = PIG_DROP_PCT
     retags: Retags = field(default_factory=Retags)
     retag_problems: list = field(default_factory=list)
@@ -90,7 +93,7 @@ class Watch:
         silent = set(self.affected)
         for r, loc in zip(mon.pig_summary["responder"], mon.pig_summary["location"]):
             if loc in silent and r in st and st[r] != "ok":
-                st[r] = "station_off"
+                st[r] = "not_downloaded" if loc in self.not_downloaded else "station_off"
         for r in self.removed:
             if r in st:
                 st[r] = "removed"
@@ -275,7 +278,8 @@ def _came_from(mon: Monitor) -> dict[str, str]:
 
 def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = PIG_DROP_PCT,
           gone_days: int = GONE_DAYS, end_note: str = "",
-          retags: Retags | None = None) -> Watch:
+          retags: Retags | None = None, not_downloaded=None) -> Watch:
+    """``not_downloaded(station, day)``: True when the export of that day is known to be missing."""
     s = mon.settings
     end = s["end_date"]
     retags = retags or Retags()
@@ -303,7 +307,7 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
         add("absent", "station_empty", loc, f"{since}，站上的猪已调走（{len(left)} 头" + (f"，现在在 {to}" if to else "") + "）")
 
     # stations -------------------------------------------------------------------------------
-    silent = set()
+    silent, no_file = set(), set()
     for loc, g in st.groupby("location", sort=False):
         last = g[g["date"] == end]
         if len(last) and last["n_visits"].iloc[0] == 0:
@@ -318,6 +322,12 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
                 continue
             silent.add(loc)
             affected[loc] = n
+            if not_downloaded and not_downloaded(loc, end):
+                no_file.add(loc)
+                d = _run_length(pd.Series([v == 0 and not_downloaded(loc, x) for v, x in zip(g["n_visits"], g["date"])]))
+                add("warning", "station_not_downloaded", loc, "这一天的数据没有下载到，不知道测定站是否正常"
+                    + (f"（站上 {n} 头猪）" if n else "") + (f"，已连续 {d} 天" if d > 1 else "") + "：补下后重新监控", 0, d)
+                continue
             add("danger", "station_down", loc, "全天没有访问" + (f"（站上 {n} 头猪）" if n else "")
                 + (f"，已连续 {d} 天" if d > 1 else ""), 0, d)
     for gp in _station_gaps(mon):
@@ -445,7 +455,7 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     behind = (pd.Timestamp(_dt.date.today()) - s["data_last_date"]).days if pd.notna(s["data_last_date"]) else 0
     found = int(pig_sum["responder"].isin(removed).sum())
     return Watch(alerts=out, end_note=end_note, behind_days=int(behind), removed=removed,
-                 removed_found=found, affected=affected, pig_drop_pct=pig_drop_pct,
+                 removed_found=found, affected=affected, not_downloaded=no_file, pig_drop_pct=pig_drop_pct,
                  retags=retags, retag_problems=list(retags.problems), new_tags=new_tags, came_from=came_from)
 
 
