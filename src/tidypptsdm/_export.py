@@ -5,7 +5,7 @@ The visits go to the R package tidypptsda, so 访问明细.csv has the columns a
 station's own export: ``read_station()`` there knows them and leaves out the columns added at
 the end (``batch``, ``responder_now``, ``responder_raw``, ``note``). tidypptsda looks for feeder errors and misread
 tags itself, so nothing is taken away but what no analysis can use: rows without a time,
-duplicates, weights of 0 and the days before the first test day.
+duplicates, weights of 0 and the days before the first and after the last test day.
 
 A pig that got new ear tags is one pig, under its first tag (the farm's own records have that
 one) or the tag that it wears now (as in the report).
@@ -29,7 +29,7 @@ import pandas as pd
 
 from ._cache import FOLDER, _identified, read_window
 from ._messages import Abort, capture
-from ._monitor import _daily_station, iqr_outlier, natural_order
+from ._monitor import _daily_station, iqr_outlier, natural_order, settle_periods
 from ._prep import prep_visits
 from ._retag import Retags, read_retags
 from ._station import resolve_files
@@ -47,26 +47,27 @@ UNREAD, MISREAD, OUTLIER = "没读到耳标", "可能误读", "体重异常"
 
 @dataclass
 class Batch:
-    """Stations that began on ``start`` ('' = no first day: all their data)."""
+    """Stations in test from ``start`` to ``end`` ('' = no first or last day)."""
     name: str
     stations: list[str] = field(default_factory=list)
     start: str = ""
+    end: str = ""
 
 
 # ---- the tables --------------------------------------------------------------------------------
 
 def batch_of(location: pd.Series, date: pd.Series, batches: list[Batch]) -> pd.Series:
-    """The batch of each visit: of the batches of its station the last that began by that day.
-    '' for a station in no batch, None before the first day of its first batch."""
+    """The batch of each visit: the one of its station that was in test that day.
+    '' for a station in no batch, None on a day that no batch of the station was in test."""
     out = pd.Series("", index=location.index, dtype=object)
     for loc in location.dropna().unique():
-        mine = sorted((pd.Timestamp(b.start) if b.start else pd.Timestamp.min, i) for i, b in enumerate(batches)
-                      if loc in b.stations)
+        mine = [b for b in batches if loc in b.stations]
         if mine:
             at = location == loc
             out[at] = None
-            for start, i in mine:
-                out[at & (date >= start)] = batches[i].name
+            days = [tuple(pd.Timestamp(d) if d else None for d in (b.start, b.end)) for b in mine]
+            for start, end, i in settle_periods(days):
+                out[at & (date >= start) & (date <= end)] = mine[i].name
     return out
 
 
@@ -245,11 +246,14 @@ def export_zh(data, out_dir, sink: Sink, farm: str = "", batches: list[Batch] | 
         for text in same_first:
             sink.line(text, "warn")
         sink.progress("写出 CSV…", 0.7)
+        ended = {b.name: b.end for b in batches}
         parts = [(b, g.reset_index(drop=True)) for b, g in v.groupby("batch", sort=False)] if split else [(None, v)]
         for batch, g in parts:
             names = [batch] if batch is not None else only or []
             chosen = [b or "其他测定站" for b in names]
-            span = f"{pd.Timestamp(start) if start else g['date'].min():%Y-%m-%d}至{last:%Y-%m-%d}"
+            ends = [ended.get(b, "") for b in g["batch"].unique()]      # all finished: the last test day
+            to = min(last, max(map(pd.Timestamp, ends))) if all(ends) else last
+            span = f"{pd.Timestamp(start) if start else g['date'].min():%Y-%m-%d}至{to:%Y-%m-%d}"
             folder = Path(out_dir) / EXPORT_FOLDER / _folder_name(
                 farm, _some(chosen, "批") if chosen else "", "测定站" + _some(stations, "台") if stations else "", span,
                 "现在耳标号" if tags == "now" else "")

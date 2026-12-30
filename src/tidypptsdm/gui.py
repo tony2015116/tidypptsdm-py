@@ -160,7 +160,7 @@ class App:
                                                                         sticky="w", **pad)
         ttk.Label(f_set, text="掉了耳标、补打新耳标的猪：登记后新旧耳标号按一头猪算",
                   foreground="#667085").grid(row=6, column=2, columnspan=4, sticky="w", **pad)
-        ttk.Label(f_set, text="截止日期").grid(row=4, column=0, sticky="w", **pad)
+        ttk.Label(f_set, text="监控到哪天").grid(row=4, column=0, sticky="w", **pad)
         ttk.Entry(f_set, textvariable=self.v_end, width=12).grid(row=4, column=1, sticky="w", **pad)
         ttk.Label(f_set, text="留空 = 数据的最后一天；回看历史时填，如 2025-01-10",
                   foreground="#667085").grid(row=4, column=2, columnspan=4, sticky="w", **pad)
@@ -302,7 +302,7 @@ class App:
         if s["end_date"]:
             import re as _re
             if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", s["end_date"]):
-                raise Abort("截止日期请写成 2025-01-10 这样的格式，或者留空。")
+                raise Abort("“监控到哪天”请写成 2025-01-10 这样的格式，或者留空。")
         return s
 
     @staticmethod

@@ -24,7 +24,7 @@ def test_run_in_five_steps_with_a_conclusion(exports, tmp_path):
     for i, step in enumerate(_zh.STEPS):
         assert f"{_zh.NUM[i]} {step}：" in text
     assert "━━ 结论" in text and "共用时" in text and "✓ 没有警报" in text
-    assert "（按截止日期回看）" in text and "最新数据是" not in text  # a past end date: no stale note
+    assert "（回看）" in text and "最新数据是" not in text  # a past end date: no stale note
     assert res["report"].exists() and (res["folder"] / "monitor.xlsx").exists()
     fr = [f for _, f in sink.progresses]
     assert fr == sorted(fr) and fr[-1] == 1.0
