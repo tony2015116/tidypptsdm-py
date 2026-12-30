@@ -14,7 +14,7 @@ from ._monitor import _fmt_date, run_monitor
 from ._report import write_monitor_report
 from ._tables import write_monitor_tables
 
-APP_ARGS = ("pig_drop_pct",)   # settings of the desktop app (its scheduled task) only
+APP_ARGS = ("pig_drop_pct", "stop_hours", "scale_pct")   # settings of the desktop app (its scheduled task) only
 MONITOR_ARGS = ("days", "end_date", "house_width", "station_width", "low_feed_kg", "max_unidentified_pct",
                 "max_feed_drop_pct", "iqr_k", "station", "time_zone")
 

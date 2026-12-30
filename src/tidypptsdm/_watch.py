@@ -6,7 +6,8 @@ desktop app is read every morning by the people in the barn, so it adds:
 * an incomplete last day (data exported during the day) is not monitored:
   the day before is;
 * a station that stopped recording during the day is one alert, not one
-  alert per pig;
+  alert per pig, and stations that stopped together are one row (``listed()``);
+* a station whose scale is off is an alert (see ``_device`` for both);
 * each alert says whether it is new or since how many days it lasts; pigs
   that have not come for more than ``gone_days`` days are listed apart
   ("long absent": dead, culled or moved?), and pigs on the list of removed
@@ -31,12 +32,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ._device import SCALE_PCT, STOP_HOURS, no_record, scale_off
 from ._monitor import Monitor, natural_order
 from ._retag import RETAG_FILE, Retags
 
 REMOVED_FILE = "离场猪.txt"
 LAST_DAY_UNTIL = 22        # hour: a last day whose data end earlier is incomplete
-STOP_HOURS = 4.0           # a station silent this long (and longer than usual) stopped
+TOGETHER = pd.Timedelta(hours=1)   # stations that stop and go on within this time stopped together
+TOGETHER_MIN = 3                   # so many of them: one row, probably the power or the network
 GONE_DAYS = 3              # pigs absent longer than this are listed apart
 PIG_DROP_PCT = 50.0
 PIG_DROP_MIN_KG = 1.0      # pigs that ate less than this before are not checked for a drop
@@ -48,12 +51,12 @@ GROWTH_KG = 0.9            # weight gain per day between an old tag and its new 
 SAME_PIG_KG = 3.0          # largest difference of the weights, plus half a kg per day between
 
 LEVELS = ("danger", "warning", "absent")
-TYPES = ("station_down", "station_not_downloaded", "station_stopped", "station_gap", "station_empty", "unidentified", "feed_drop",
+TYPES = ("station_down", "station_not_downloaded", "station_stopped", "station_gap", "station_empty", "unidentified", "scale_off", "feed_drop",
          "pig_tag_lost", "pig_no_visit", "pig_maybe_moved", "pig_low_feed", "pig_feed_drop", "pig_absent")
-COLS = ["level", "type", "location", "responder", "value", "days", "message"]
+COLS = ["level", "type", "location", "responder", "value", "days", "message", "group", "group_message"]
 TYPE_ZH = {"station_down": "全天没有访问", "station_not_downloaded": "数据没下载到", "station_stopped": "中途停止记录", "station_gap": "长时间没有记录",
            "station_empty": "已空栏", "pig_tag_lost": "可能掉耳标", "pig_maybe_moved": "可能刚换站",
-           "unidentified": "未识别过多", "feed_drop": "头均采食下降", "pig_no_visit": "没有访问",
+           "unidentified": "未识别过多", "scale_off": "体重秤异常", "feed_drop": "头均采食下降", "pig_no_visit": "没有访问",
            "pig_low_feed": "低采食", "pig_feed_drop": "采食骤降", "pig_absent": "长期未访问"}
 LEVEL_ZH = {"danger": "严重", "warning": "警告", "absent": "待确认"}
 
@@ -78,6 +81,8 @@ class Watch:
     affected: dict = field(default_factory=dict)   # stopped/down station -> pigs on it
     not_downloaded: set[str] = field(default_factory=set)   # of these, the stations without the day's export
     pig_drop_pct: float = PIG_DROP_PCT
+    stop_hours: float = STOP_HOURS
+    scale_pct: float = SCALE_PCT
     retags: Retags = field(default_factory=Retags)
     retag_problems: list = field(default_factory=list)
     new_tags: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=NEW_TAG_COLS))
@@ -162,34 +167,48 @@ def _run_length(flags: pd.Series) -> int:
     return n
 
 
-def _gaps(times: pd.Series, day: pd.Timestamp) -> tuple[float, pd.Timestamp, pd.Timestamp]:
-    """Longest time without a visit on ``day`` (hours, from, to), counting
-    from midnight to the first visit and from the last visit to midnight."""
-    t = np.sort(times.to_numpy(dtype="datetime64[ns]"))
-    edges = np.concatenate([[np.datetime64(day, "ns")], t, [np.datetime64(day + pd.Timedelta(days=1), "ns")]])
-    d = np.diff(edges)
-    i = int(np.argmax(d))
-    return d[i] / np.timedelta64(1, "h"), pd.Timestamp(edges[i]), pd.Timestamp(edges[i + 1])
+def _numbers(locations) -> str:
+    """301、302、303、310 -> 301–303、310"""
+    runs: list[list[str]] = []
+    for x in natural_order(locations):
+        if runs and x.isdigit() and runs[-1][-1].isdigit() and int(x) == int(runs[-1][-1]) + 1:
+            runs[-1].append(x)
+        else:
+            runs.append([x])
+    return "、".join(f"{r[0]}–{r[-1]}" if len(r) > 2 else "、".join(r) for r in runs)
 
 
-def _station_gaps(mon: Monitor) -> list[dict]:
-    """Stations that were silent much longer than usual on the last day."""
-    s = mon.settings
-    end = s["end_date"]
-    w = mon.visits
-    out = []
-    for loc, g in w.groupby("location", sort=False):
-        today = g.loc[g["date"] == end, "entry_time"]
-        if len(today) == 0:
-            continue               # no visit at all: station_down
-        gap, t0, t1 = _gaps(today, end)
-        usual = [(_gaps(x["entry_time"], d)[0]) for d, x in g[g["date"] < end].groupby("date")]
-        usual_max = max(usual) if usual else None
-        if gap < STOP_HOURS or (usual_max is not None and gap < 1.5 * usual_max):
-            continue
-        to_end = t1 >= end + pd.Timedelta(days=1)
-        out.append(dict(location=loc, hours=gap, start=t0, stop=t1, to_end=to_end, usual=usual_max))
-    return out
+def _clock(t: pd.Timestamp, end: pd.Timestamp, minutes: int = 0) -> str:
+    """The time, with 前一天 before the last day."""
+    if minutes:
+        t = t.round(f"{minutes}min")
+    return ("前一天 " if t < end else "") + f"{t:%H:%M}"
+
+
+def _together(gaps: list[dict]) -> list[list[dict]]:
+    """Silences of several stations that began and ended at about the same time."""
+    groups: list[list[dict]] = []
+    for g in sorted(gaps, key=lambda g: g["start"]):
+        for x in groups:
+            if x[0]["to_end"] == g["to_end"] and abs(x[0]["start"] - g["start"]) <= TOGETHER \
+                    and abs(x[0]["stop"] - g["stop"]) <= TOGETHER:
+                x.append(g)
+                break
+        else:
+            groups.append([g])
+    return [x for x in groups if len(x) >= TOGETHER_MIN]
+
+
+def listed(alerts: pd.DataFrame) -> pd.DataFrame:
+    """The alerts as they are shown in a list: stations that stopped together are one row."""
+    a = alerts
+    if not len(a) or a["group"].isna().all():
+        return a
+    first = a["group"].isna() | ~a.duplicated(["type", "group"])
+    a = a[first].copy()
+    one = a["group"].notna()
+    a.loc[one, "location"], a.loc[one, "message"] = a.loc[one, "group"], a.loc[one, "group_message"]
+    return a.reset_index(drop=True)
 
 
 def _unread(mon: Monitor) -> pd.DataFrame:
@@ -278,8 +297,11 @@ def _came_from(mon: Monitor) -> dict[str, str]:
 
 def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = PIG_DROP_PCT,
           gone_days: int = GONE_DAYS, end_note: str = "",
-          retags: Retags | None = None, not_downloaded=None) -> Watch:
-    """``not_downloaded(station, day)``: True when the export of that day is known to be missing."""
+          retags: Retags | None = None, not_downloaded=None, stop_hours: float = STOP_HOURS,
+          scale_pct: float = SCALE_PCT, history: pd.DataFrame | None = None) -> Watch:
+    """``not_downloaded(station, day)``: True when the export of that day is known to be missing.
+    ``stop_hours``, ``scale_pct``: see ``_device``; 0 = not checked. ``history``: the visits with
+    the weeks before the window, which the scale needs; without it those of the window."""
     s = mon.settings
     end = s["end_date"]
     retags = retags or Retags()
@@ -295,9 +317,14 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     last_day = vis.groupby("responder")["date"].max()
     came_from = _came_from(mon)
 
-    def add(level, typ, loc, msg, value=np.nan, days=1, pig=None):
+    def add(level, typ, loc, msg, value=np.nan, days=1, pig=None, group=(None, None)):
         rows.append(dict(level=level, type=typ, location=loc, responder=pig, value=float(value),
-                         days=int(days), message=msg))
+                         days=int(days), message=msg, group=group[0], group_message=group[1]))
+
+    starts = s.get("start_dates") or {}
+    past = mon.visits if history is None else history
+    past = past[past["date"] <= end]
+    past = {loc: g[g["date"] >= starts[loc]] if loc in starts else g for loc, g in past.groupby("location", sort=False)}
 
     emptied = set()
 
@@ -330,9 +357,14 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
                 continue
             add("danger", "station_down", loc, "全天没有访问" + (f"（站上 {n} 头猪）" if n else "")
                 + (f"，已连续 {d} 天" if d > 1 else ""), 0, d)
-    for gp in _station_gaps(mon):
-        loc = gp["location"]
-        usual = f"，平时最长 {gp['usual']:.1f} 小时" if gp["usual"] is not None else ""
+    # the last day of an export made that day ends with the last visit of all stations, not at midnight
+    last = mon.visits.loc[mon.visits["date"] == end, "entry_time"].max() if s["data_last_date"] == end else pd.NaT
+    until = last if pd.notna(last) and last.hour < LAST_DAY_UNTIL else None
+    gaps = []
+    for loc in st["location"].unique() if stop_hours > 0 else ():
+        gp = no_record(past[loc]["entry_time"], end, stop_hours, until) if loc in past else None
+        if gp is None:
+            continue
         if gp["to_end"]:
             here = set(today.loc[today["location"] == loc, "responder"]) - removed
             later = today[(today["entry_time"] > gp["start"]) & (today["location"] != loc)]
@@ -342,16 +374,28 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
                     now[p] = later.loc[later["responder"] == p, "location"].iloc[-1]
                 empty(loc, left, f"从 {gp['start']:%H:%M} 起没有记录")
                 continue
+        gaps.append(gp | {"location": loc})
+    group_of = {}
+    for x in _together(gaps):
+        a, b = (pd.Series([g[k] for g in x]).median() for k in ("start", "stop"))
+        time = f"从约 {_clock(a, end, 10)} 起" if x[0]["to_end"] else f"约 {_clock(a, end, 10)} 到 {_clock(b, end, 10)} "
+        locs = [g["location"] for g in x]
+        text = (f"{_numbers(locs)} 共 {len(x)} 台同时停，{time}没有记录（约 {(b - a) / pd.Timedelta(hours=1):.1f} 小时）：多半是停电或断网"
+                + ("；这些站当天的数据不完整，不逐头报警" if x[0]["to_end"] else ""))
+        group_of |= dict.fromkeys(locs, (f"{natural_order(locs)[0]} 等 {len(x)} 台", text))
+    for gp in gaps:
+        loc = gp["location"]
+        usual = f"{gp['hours']:.1f} 小时，平时这段时间约有 {gp['visits']:.0f} 次访问"
+        group = group_of.get(loc, (None, None))
+        if gp["to_end"]:
             n = int(pigs_at.get(loc, 0))
             silent.add(loc)
             affected[loc] = n
-            add("danger", "station_stopped", loc,
-                f"从 {gp['start']:%H:%M} 起没有记录（{gp['hours']:.1f} 小时{usual}）；"
-                f"站上 {n} 头猪当天的数据不完整，不逐头报警", gp["hours"])
+            add("danger", "station_stopped", loc, f"从 {_clock(gp['start'], end)} 起没有记录（{usual}）；"
+                f"站上 {n} 头猪当天的数据不完整，不逐头报警", gp["hours"], gp["days"], group=group)
         else:
-            add("warning", "station_gap", loc,
-                f"{gp['start']:%H:%M}–{gp['stop']:%H:%M} 没有记录（{gp['hours']:.1f} 小时{usual}）",
-                gp["hours"])
+            add("warning", "station_gap", loc, f"{_clock(gp['start'], end)} 到 {_clock(gp['stop'], end)} 没有记录（{usual}）"
+                "：检查电源、网络和设备", gp["hours"], gp["days"], group=group)
 
     # pigs that did not come: moved just now, lost the tag, or really missing
     missing = {r["responder"]: (r["location"], int(r["days_since_visit"])) for _, r in pig_sum.iterrows()
@@ -394,7 +438,16 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
         here = today[today["location"] == loc]
         if between & set(here["responder"]):
             x = (here[~here["responder"].isin(between)].groupby("responder")["feed_intake"].sum() / 1000).mean()
-        if pd.notna(prev) and prev > 0 and pd.notna(x) and x < (1 - s["max_feed_drop_pct"] / 100) * prev:
+        less = pd.notna(prev) and prev > 0 and pd.notna(x) and x < (1 - s["max_feed_drop_pct"] / 100) * prev
+        h = past.get(loc)
+        off = scale_off(h[h["identified"]], end, scale_pct) if h is not None else None
+        if off:
+            add("warning", "scale_off", loc, f"体重整体偏{'高' if off['side'] > 0 else '低'}约 {off['pct']:.0f}%"
+                f"（{off['pigs']} 头里有 {off['same']} 头）"
+                + (f"，已连续 {off['days']} 天" + ("以上" if off["longer"] else "") if off["days"] > 1 else "")
+                + ("：看秤台上有没有积料或粪，再校秤" if off["side"] > 0 else "：清理秤台，再校秤")
+                + ("；当天采食也下降，先检查下料" if less and off["side"] < 0 else ""), off["pct"], off["days"])
+        if less:
             add("warning", "feed_drop", loc,
                 f"头均采食 {x:.2f} kg，比前几天平均（{prev:.2f} kg）低 {100 * (1 - x / prev):.0f}%：检查下料和料槽",
                 x)
@@ -459,12 +512,13 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     found = int(pig_sum["responder"].isin(removed).sum())
     return Watch(alerts=out, end_note=end_note, behind_days=int(behind), removed=removed,
                  removed_found=found, affected=affected, not_downloaded=no_file, pig_drop_pct=pig_drop_pct,
+                 stop_hours=stop_hours, scale_pct=scale_pct,
                  retags=retags, retag_problems=list(retags.problems), new_tags=new_tags, came_from=came_from)
 
 
 def alerts_table(w: Watch) -> pd.DataFrame:
     """The alerts with Chinese column names (sheet 警报 of the workbook)."""
-    a = w.alerts
+    a = listed(w.alerts)
     return pd.DataFrame({
         "级别": a["level"].map(LEVEL_ZH),
         "新/持续": [("新" if is_new(r) else f"持续 {int(r['days'])} 天") if r["level"] != "absent" else ""

@@ -20,7 +20,8 @@ SETTINGS_FILE = Path.home() / ".tidypptsdm.json"
 
 DEFAULTS = {
     "data": "", "out": "", "days": 7, "station_width": 2, "low_feed_kg": 0.5,
-    "max_unidentified_pct": 5.0, "max_feed_drop_pct": 30.0, "pig_drop_pct": 50.0, "station": "自动识别",
+    "max_unidentified_pct": 5.0, "max_feed_drop_pct": 30.0, "pig_drop_pct": 50.0,
+    "stop_hours": 3.0, "scale_pct": 4.0, "station": "自动识别",
     "format": "xlsx", "time": "07:30", "end_date": "",
 }
 
@@ -134,6 +135,8 @@ class App:
         self.v_unid = tk.StringVar(value=str(s["max_unidentified_pct"]))
         self.v_drop = tk.StringVar(value=str(s["max_feed_drop_pct"]))
         self.v_pigdrop = tk.StringVar(value=str(s.get("pig_drop_pct", 50.0)))
+        self.v_stop = tk.StringVar(value=str(s["stop_hours"]))
+        self.v_scale = tk.StringVar(value=str(s["scale_pct"]))
         self.v_station = tk.StringVar(value=s["station"])
         self.v_format = tk.StringVar(value=s["format"])
 
@@ -143,30 +146,32 @@ class App:
             ("低采食阈值", self.v_low, "kg/天"), ("未识别报警", self.v_unid, "%"),
             ("站采食下降报警", self.v_drop, "% (头均，比前几天平均)"),
             ("个体采食骤降", self.v_pigdrop, "% (比这头猪前几天平均；0 = 不检查)"),
+            ("停机报警", self.v_stop, "小时以上没有记录 (0 = 不检查)"),
+            ("体重秤报警", self.v_scale, "% (整站的体重一起偏；0 = 不检查)"),
         ]
         for i, (label, var, unit) in enumerate(fields):
             r, c = divmod(i, 2)
             ttk.Label(f_set, text=label).grid(row=r, column=c * 3, sticky="w", **pad)
             ttk.Entry(f_set, textvariable=var, width=8).grid(row=r, column=c * 3 + 1, sticky="w", **pad)
             ttk.Label(f_set, text=unit, foreground="#667085").grid(row=r, column=c * 3 + 2, sticky="w", **pad)
-        ttk.Label(f_set, text="测定站类型").grid(row=3, column=3, sticky="w", **pad)
+        ttk.Label(f_set, text="测定站类型").grid(row=4, column=3, sticky="w", **pad)
         ttk.Combobox(f_set, textvariable=self.v_station, values=list(STATION_CHOICES), width=8,
-                     state="readonly").grid(row=3, column=4, sticky="w", **pad)
-        ttk.Button(f_set, text="离场猪名单…", command=self.edit_removed).grid(row=5, column=0, columnspan=2,
+                     state="readonly").grid(row=4, column=4, sticky="w", **pad)
+        ttk.Button(f_set, text="离场猪名单…", command=self.edit_removed).grid(row=6, column=0, columnspan=2,
                                                                          sticky="w", **pad)
         ttk.Label(f_set, text="死亡、淘汰或转出的猪：写进名单后不再报警（名单在结果文件夹里）",
-                  foreground="#667085").grid(row=5, column=2, columnspan=4, sticky="w", **pad)
-        ttk.Button(f_set, text="换耳标登记…", command=self.edit_retags).grid(row=6, column=0, columnspan=2,
+                  foreground="#667085").grid(row=6, column=2, columnspan=4, sticky="w", **pad)
+        ttk.Button(f_set, text="换耳标登记…", command=self.edit_retags).grid(row=7, column=0, columnspan=2,
                                                                         sticky="w", **pad)
         ttk.Label(f_set, text="掉了耳标、补打新耳标的猪：登记后新旧耳标号按一头猪算",
-                  foreground="#667085").grid(row=6, column=2, columnspan=4, sticky="w", **pad)
-        ttk.Label(f_set, text="监控到哪天").grid(row=4, column=0, sticky="w", **pad)
-        ttk.Entry(f_set, textvariable=self.v_end, width=12).grid(row=4, column=1, sticky="w", **pad)
+                  foreground="#667085").grid(row=7, column=2, columnspan=4, sticky="w", **pad)
+        ttk.Label(f_set, text="监控到哪天").grid(row=5, column=0, sticky="w", **pad)
+        ttk.Entry(f_set, textvariable=self.v_end, width=12).grid(row=5, column=1, sticky="w", **pad)
         ttk.Label(f_set, text="留空 = 数据的最后一天；回看历史时填，如 2025-01-10",
-                  foreground="#667085").grid(row=4, column=2, columnspan=4, sticky="w", **pad)
-        ttk.Label(f_set, text="表格格式").grid(row=3, column=0, sticky="w", **pad)
+                  foreground="#667085").grid(row=5, column=2, columnspan=4, sticky="w", **pad)
+        ttk.Label(f_set, text="表格格式").grid(row=4, column=0, sticky="w", **pad)
         fm = ttk.Frame(f_set)
-        fm.grid(row=3, column=1, columnspan=2, sticky="w")
+        fm.grid(row=4, column=1, columnspan=2, sticky="w")
         ttk.Radiobutton(fm, text="Excel", value="xlsx", variable=self.v_format).pack(side="left")
         ttk.Radiobutton(fm, text="CSV", value="csv", variable=self.v_format).pack(side="left", padx=8)
 
@@ -287,6 +292,7 @@ class App:
                 "days": int(self.v_days.get()), "station_width": int(self.v_width.get()),
                 "low_feed_kg": float(self.v_low.get()), "max_unidentified_pct": float(self.v_unid.get()),
                 "max_feed_drop_pct": float(self.v_drop.get()), "pig_drop_pct": float(self.v_pigdrop.get()),
+                "stop_hours": float(self.v_stop.get()), "scale_pct": float(self.v_scale.get()),
                 "station": self.v_station.get(),
                 "format": self.v_format.get(), "time": self.v_time.get().strip(),
                 "end_date": self.v_end.get().strip(),
@@ -299,6 +305,10 @@ class App:
             raise Abort("请选择结果文件夹。")
         if not 0 <= s["pig_drop_pct"] < 100:
             raise Abort("个体采食骤降请填 0 到 100 之间的数（0 = 不检查）。")
+        if not (s["stop_hours"] == 0 or 1 <= s["stop_hours"] <= 24):
+            raise Abort("停机报警请填 1 到 24 之间的小时数（0 = 不检查）。")
+        if not (s["scale_pct"] == 0 or 1 <= s["scale_pct"] <= 50):
+            raise Abort("体重秤报警请填 1 到 50 之间的数（0 = 不检查）。")
         if s["end_date"]:
             import re as _re
             if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", s["end_date"]):
@@ -310,6 +320,7 @@ class App:
         return dict(days=s["days"], station_width=s["station_width"], low_feed_kg=s["low_feed_kg"],
                     max_unidentified_pct=s["max_unidentified_pct"], max_feed_drop_pct=s["max_feed_drop_pct"],
                     station=STATION_CHOICES.get(s["station"]), pig_drop_pct=s["pig_drop_pct"],
+                    stop_hours=s["stop_hours"], scale_pct=s["scale_pct"],
                     # times written with a time zone (…Z) are shown in Beijing time;
                     # ordinary exports have none and are taken as they are
                     time_zone="+08:00")
@@ -357,7 +368,8 @@ class App:
         if res is None:
             self.q.put(("done", False, None, None, 0, 0))
         else:
-            a = res["watch"].alerts
+            from ._watch import listed
+            a = listed(res["watch"].alerts)      # as many as the report lists
             a = a[a["level"] != "absent"]
             self.q.put(("done", True, res["report"], res["folder"], len(a),
                         int((a["level"] == "danger").sum())))

@@ -54,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--open", action="store_true", help="open the report in the web browser")
     r.add_argument("--pig-drop-pct", type=float, default=50,
                    help="desktop app: alert when a pig eats this much less than on its earlier days, %% (default 50)")
+    r.add_argument("--stop-hours", type=float, default=3,
+                   help="desktop app: alert when a station has no record for so many hours in which it usually has "
+                        "10 visits or more; 0 = not checked (default 3)")
+    r.add_argument("--scale-pct", type=float, default=4,
+                   help="desktop app: alert when the weights of a station are off together by this much, %%; "
+                        "0 = not checked (default 4)")
     r.add_argument("--workers", type=int, default=None,
                    help="processes that draw the plots (default: one per core, at most 8); not used by the "
                         "desktop app, whose charts are drawn by the browser")
@@ -117,7 +123,8 @@ def main(argv: list[str] | None = None) -> int:
             # the desktop app's scheduled task: the run in Chinese, as in the app
             from ._zh import FileSink, run_zh
             res = run_zh(a.data, a.out, FileSink(sys.stderr), format=a.format,
-                         pig_drop_pct=a.pig_drop_pct, **_monitor_kwargs(a))
+                         pig_drop_pct=a.pig_drop_pct, stop_hours=a.stop_hours,
+                         scale_pct=a.scale_pct, **_monitor_kwargs(a))
             sys.stderr.write("\n")
             if res is None:
                 return 1

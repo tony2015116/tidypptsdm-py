@@ -272,10 +272,10 @@ def _pigs_today(mon) -> int:
 
 
 def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None]]:
-    from ._watch import alert_text
+    from ._watch import alert_text, listed
     s = mon.settings
     end = s["end_date"]
-    a = w.alerts
+    a = listed(w.alerts)
     last = mon.stations[mon.stations["date"] == end]
     out = [(f"{_date(end)}：{len(last)} 台测定站，{_pigs_today(mon):,} 头猪来吃过料，"
             f"{_n(last['n_visits'].sum(), '次')}访问，采食 {float(last['feed_kg'].sum()):,.1f} kg", None)]
@@ -297,8 +297,9 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
     if len(warning):
         parts = []
         for typ, word in (("station_not_downloaded", "数据没下载到"), ("station_gap", "长时间没有记录"), ("unidentified", "未识别过多"),
+                          ("scale_off", "体重秤异常"),
                           ("feed_drop", "头均采食下降")):
-            x = warning.loc[warning["type"] == typ, "location"]
+            x = w.alerts.loc[(w.alerts["type"] == typ) & (w.alerts["level"] == "warning"), "location"]
             if len(x):
                 parts.append(f"{word} {len(x)} 台（{_ids(x)}）")
         for typ, word in (("pig_low_feed", "低采食"), ("pig_feed_drop", "采食骤降"), ("pig_maybe_moved", "可能刚换站")):
@@ -331,10 +332,10 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
 
 def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
            station: str | None = None, time_zone: str = "local", pig_drop_pct: float = 50,
-           not_downloaded=None, **monitor_args) -> dict | None:
+           stop_hours: float = 3, scale_pct: float = 4, not_downloaded=None, **monitor_args) -> dict | None:
     """Run the monitor as ``monitor_to_folder()`` does and write the run in
     Chinese to ``sink``. Returns the same dict, or None when it failed (the
-    reason is in the lines). ``not_downloaded``: see ``watch()``."""
+    reason is in the lines). ``stop_hours``, ``scale_pct``, ``not_downloaded``: see ``watch()``."""
     from ._monitor import run_monitor, test_window
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
@@ -391,10 +392,10 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
                 monitor_args["end_date"] = win.end
                 end_note = f"所有测定站都已经结测，监控到最后的结测日期 {_date(win.end)}"
             mon = run_monitor(v, verbose=0, **monitor_args)
-            del v
             s = mon.settings
             w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
-                      retags=retags, not_downloaded=not_downloaded)
+                      retags=retags, not_downloaded=not_downloaded, stop_hours=stop_hours, scale_pct=scale_pct, history=v)
+            del v
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
                  + (f"，其中 {n_later} 台从始测日期算起"
                     if (n_later := sum(d > s["start_date"] for d in s["start_dates"].values())) else "")
