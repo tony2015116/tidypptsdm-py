@@ -152,7 +152,7 @@ def _rule(text: str, width: int = 60) -> str:
 
 ARG_LABEL = {"days": "监控天数", "house_width": "栋号位数", "station_width": "站号位数", "low_feed_kg": "低采食阈值",
              "max_unidentified_pct": "未识别报警", "max_feed_drop_pct": "采食下降报警",
-             "iqr_k": "体重异常值系数", "end_date": "截止日期", "start_dates": "开始测定日期"}
+             "iqr_k": "体重异常值系数", "end_date": "监控到哪天", "start_dates": "始测日期", "test_dates": "测定日期"}
 
 FIELD_ZH = {"responder": "耳标号", "location": "测定站", "entry_time": "进站时间", "exit_time": "出站时间",
             "duration": "占用时间", "feed_intake": "采食量", "weight": "体重", "breed": "品种",
@@ -191,11 +191,17 @@ ERRORS = [
     (r"`data` has no visits with a date",
      "导出文件里没有任何带日期的访问记录。", "请检查导出文件是否为空。"),
     (r"`end_date` must be a date",
-     "截止日期的格式不对。", "请写成 2025-01-10 这样，或者留空。"),
+     "“监控到哪天”的日期格式不对。", "请写成 2025-01-10 这样，或者留空。"),
     (r"`start_dates` must be",
-     "开始测定日期的格式不对。", "请写成 2025-01-10 这样。"),
+     "始测日期的格式不对。", "请写成 2025-01-10 这样。"),
+    (r"`test_dates` of station (?P<loc>.+?): the last day (?P<b>\S+) is before the first day (?P<a>[\d-]+)",
+     "测定站 {loc} 的结测日期 {b} 在始测日期 {a} 之前。", "请在“按批次设置…”里改正。"),
+    (r"`test_dates` must",
+     "测定日期的格式不对。", "请写成 2025-01-10 这样。"),
+    (r"No station to monitor: no data up to the last test day (?P<day>[\d-]+)",
+     "所有测定站都已经结测，但到结测日期 {day} 为止没有数据。", "请检查各批次的始测日期和结测日期。"),
     (r"No station to monitor: .* not yet in test on (?P<day>[\d-]+)",
-     "到 {day} 为止，所有测定站都还没到开始测定日期。", "请检查各批次的开始测定日期和截止日期。"),
+     "到 {day} 为止，所有测定站都还没到始测日期。", "请检查各批次的始测日期和“监控到哪天”。"),
     (r"`(?P<arg>\w+)` must be a (?:whole )?number of at least (?P<min>\S+), not",
      "设置“{label}”的值不对，应不小于 {min}。", "请在“设置”里改正。"),
 ]
@@ -215,7 +221,9 @@ NOTES = [
     (r"Pig (?P<pig>\S+) moves (?P<n>\d+) times between stations \((?P<path>.+)\)\. Are these",
      "猪 {pig} 在测定站之间来回 {n} 次（{path}），这几台测定站是不是在同一个栏？"),
     (r"(?P<n>\d+) stations? not yet in test on (?P<day>\S+): (?P<ids>.+)$",
-     "{n} 台测定站到 {day} 还没到开始测定日期，没有监控：{ids}"),
+     "{n} 台测定站到 {day} 还没到始测日期，没有监控：{ids}"),
+    (r"(?P<n>\d+) stations? finished the test before (?P<day>\S+): (?P<ids>.+)$",
+     "{n} 台测定站在 {day} 之前已经结测，没有监控：{ids}"),
     (r"No visits between (?P<a>\S+) and (?P<b>\S+)\.", "{a} 至 {b} 之间没有任何访问记录"),
 ]
 
@@ -327,7 +335,7 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
     """Run the monitor as ``monitor_to_folder()`` does and write the run in
     Chinese to ``sink``. Returns the same dict, or None when it failed (the
     reason is in the lines). ``not_downloaded``: see ``watch()``."""
-    from ._monitor import run_monitor
+    from ._monitor import run_monitor, test_window
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
     from ._watch import choose_end_date, read_removed, watch
@@ -373,20 +381,29 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
             end, end_note = choose_end_date(v, monitor_args.get("end_date"))
             if end is not None and not looked_back:
                 monitor_args["end_date"] = end
+            win, tested = test_window(v, monitor_args.get("days", 7), monitor_args.get("end_date"),
+                                      monitor_args.get("test_dates"), monitor_args.get("start_dates"))
+            if tested:      # every batch has finished: look at its last days, which need other files
+                raw, _ = read_window(files, Path(out_dir) / FOLDER, days=win.days, end_date=win.end, station=station,
+                                     time_zone=time_zone, retags=retags)
+                v = prep_visits(raw, verbose=0, retags=retags)
+                del raw
+                monitor_args["end_date"] = win.end
+                end_note = f"所有测定站都已经结测，监控到最后的结测日期 {_date(win.end)}"
             mon = run_monitor(v, verbose=0, **monitor_args)
             del v
             s = mon.settings
             w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
                       retags=retags, not_downloaded=not_downloaded)
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
-                 + (f"，其中 {n_later} 台从开始测定日期算起"
+                 + (f"，其中 {n_later} 台从始测日期算起"
                     if (n_later := sum(d > s["start_date"] for d in s["start_dates"].values())) else "")
-                 + ("（按截止日期回看）" if looked_back else "（最后一天不完整，用前一天）" if end_note else ""))
+                 + ("（回看）" if looked_back else "（最后的结测日期）" if tested else "（最后一天不完整，用前一天）" if end_note else ""))
 
             n_locs = mon.stations["location"].nunique()
             begin(3)
             folder = Path(out_dir) / _date(s["end_date"])
-            report = write_report_zh(mon, w, folder, looked_back=looked_back)
+            report = write_report_zh(mon, w, folder, looked_back=looked_back or tested)
             done(f"{n_locs} 台测定站，每台 4 张图")
 
             begin(4)
@@ -413,7 +430,7 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
         return None
 
     sink.line(_rule("结论"), "head")
-    for text, tag in _conclusion(mon, w, looked_back):
+    for text, tag in _conclusion(mon, w, looked_back or tested):
         sink.line(text, tag)
     shown = set()
     for kind, text in notes:

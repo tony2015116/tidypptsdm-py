@@ -150,7 +150,8 @@ def _moves(mon: Monitor, w: Watch, page_of: dict) -> str:
     rows = []
     for _, r in m.iterrows():
         pig, loc, moved = r["responder"], r["location"], r["kind"] == "moved"
-        note = "" if r["in_test"] else f"{loc} 还没到开始测定日期，没有监控"
+        note = "" if r["in_test"] else f"{loc} 已经结测，没有监控" if loc in (mon.settings.get("finished") or {}) \
+            else f"{loc} 还没到始测日期，没有监控"
         rows.append(f'<tr><td class="id">{_link(loc, page_of, pig, pig) if pig in monitored and loc in page_of else _esc(pig)}</td>'
                     f'<td class="id">{_esc(r["path"].replace(">", " → ").replace("+", "、"))}</td>'
                     f'<td class="id">{_link(loc, page_of) if loc in page_of else _esc(loc)}</td>'
@@ -256,15 +257,16 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
              + "</div>")
 
     hw, sw = s["house_width"], s["station_width"]
-    starts = s.get("start_dates") or {}
+    starts, ends = s.get("start_dates") or {}, s.get("end_dates") or {}
     by_day: dict = {}
     for l in locs:
-        if l in starts:
-            by_day.setdefault(starts[l], []).append(l)
+        if l in starts or l in ends:
+            a_day, b_day = (_fmt_date(d[l]) if l in d else "" for d in (starts, ends))
+            by_day.setdefault((a_day, b_day), []).append(l)
     settings = {
         "监控窗口": f"{_fmt_date(s['start_date'])} 至 {d_end}（{s['days']} 天）",
-        **({"开始测定日期": "；".join(f"{_fmt_date(d)}：{'、'.join(ls)}" for d, ls in sorted(by_day.items()))
-                       + "。之前的数据不监控"} if by_day else {}),
+        **({"测定日期": "；".join(f"{f'{a} 至 {b}' if a and b else f'{a} 起' if a else f'到 {b}'}：{'、'.join(ls)}"
+                             for (a, b), ls in sorted(by_day.items())) + "。只监控这些日子的数据"} if by_day else {}),
         "低采食": f"一天少于 {s['low_feed_kg']:g} kg",
         "个体采食骤降": f"比这头猪前几天的平均低 {w.pig_drop_pct:g}% 以上" if w.pig_drop_pct > 0 else "不检查",
         "未识别访问": f"超过 {s['max_unidentified_pct']:g}% 报警",
@@ -305,7 +307,9 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
                f"采食 {_num(b['feed_kg'], 1)} kg"
                + (' &middot; <span class="warn">没有访问</span>' if b["n_visits"] == 0 else ""))
         if l in starts:
-            sub += f" &middot; {_fmt_date(starts[l])} 开始测定，第 {(end - starts[l]).days + 1} 天"
+            sub += f" &middot; {_fmt_date(starts[l])} 始测，第 {(end - starts[l]).days + 1} 天"
+        if l in ends:
+            sub += f" &middot; {_fmt_date(ends[l])} 结测"
         al_st, al_pig = al[al["responder"].isna()], al[al["responder"].notna()]
         alerts = ""
         if len(al):

@@ -184,31 +184,100 @@ class Window:
     end: pd.Timestamp
     days: int
     starts: dict[str, pd.Timestamp] = field(default_factory=dict)   # first test day of a station
+    ends: dict[str, pd.Timestamp] = field(default_factory=dict)     # last test day, when it is known
+    finished: dict[str, pd.Timestamp] = field(default_factory=dict)  # not monitored: the test ended before ``end``
 
     @property
     def dates(self) -> pd.DatetimeIndex:
         return pd.date_range(self.start, self.end, freq="D")
 
     def in_test(self, location: pd.Series, date) -> pd.Series:
-        """Is ``date`` (one day, or one per row) on or after the station's first test day?"""
+        """Is ``date`` (one day, or one per row) in the test of the station?"""
         return date >= location.map(self.starts).astype("datetime64[ns]").fillna(pd.Timestamp.min)
 
 
-def resolve_starts(start_dates, end: pd.Timestamp) -> dict[str, pd.Timestamp]:
-    """The first test day per station. Of several dates (batches that followed each other
-    in the same station) the last one up to ``end`` counts, else the first to come."""
-    if start_dates is None:
-        return {}
-    if not isinstance(start_dates, dict):
-        raise Abort("`start_dates` must be a dict of station and date, such as {'101': '2024-05-20'}, "
-                    f"not {start_dates!r}.")
-    out = {}
-    for loc, days in start_dates.items():
-        days = sorted(_as_day(d, "start_dates") for d in (days if isinstance(days, (list, tuple, set)) else [days]))
-        if days:
-            begun = [d for d in days if d <= end]
-            out[str(loc)] = begun[-1] if begun else days[0]
+def settle_periods(periods) -> list[tuple[pd.Timestamp, pd.Timestamp, int]]:
+    """(first day, last day, number in ``periods``) of the batches of one station, in order and
+    without a day in two of them. A batch ends at the latest on the day before the next one
+    starts. Without a first day it follows the batch that ended before it, else it has all the
+    days before; without a last day it goes on."""
+    lo, hi, day = pd.Timestamp.min, pd.Timestamp.max, pd.Timedelta(days=1)
+    ends = [hi if e is None else e for _, e in periods]
+    out = []
+    for i, (start, _) in enumerate(periods):
+        if start is None:
+            before = [e for e in ends if e < ends[i]]
+            start = max(before) + day if before else lo
+        out.append((start, ends[i], i))
+    out.sort(key=lambda p: (p[0], -p[1].value, p[2]))
+    starts = [p[0] for p in out]
+    return [(s, min([e] + [x - day for x in starts if x > s]), i) for s, e, i in out]
+
+
+def _periods(test_dates, start_dates) -> dict[str, list]:
+    """``test_dates`` and ``start_dates`` of run_monitor() as {station: [(first, last), ...]}."""
+    def day(x, arg):
+        return None if x is None or x == "" else _as_day(x, arg)
+
+    out: dict[str, list] = {}
+    for arg, given in (("start_dates", start_dates), ("test_dates", test_dates)):
+        if given is None:
+            continue
+        if not isinstance(given, dict):
+            example = "{'101': '2024-05-20'}" if arg == "start_dates" else "{'101': [('2024-05-20', '2024-08-31')]}"
+            raise Abort(f"`{arg}` must be a dict by station, such as {example}, not {given!r}.")
+        for loc, x in given.items():
+            if arg == "start_dates":
+                x = [(d, None) for d in (x if isinstance(x, (list, tuple, set)) else [x])]
+            elif isinstance(x, tuple):
+                x = [x]
+            for p in x:
+                if not isinstance(p, (list, tuple)) or len(p) != 2:
+                    raise Abort(f"`test_dates` must have pairs of a first and a last day, not {p!r}.")
+                first, last = day(p[0], arg), day(p[1], arg)
+                if first is not None and last is not None and last < first:
+                    raise Abort(f"`test_dates` of station {loc}: the last day {_fmt_date(last)} is before "
+                                f"the first day {_fmt_date(first)}.")
+                out.setdefault(str(loc), []).append((first, last))
     return out
+
+
+def _set_periods(win: Window, periods: dict[str, list]) -> None:
+    """The batch of each station on the last day of the window. Between two batches the station
+    has finished the first; before the first batch the test is still to come."""
+    for loc, x in periods.items():
+        x = settle_periods(x)
+        begun = [p for p in x if p[0] <= win.end]
+        now = [p for p in begun if p[1] >= win.end]
+        if begun and not now:
+            win.finished[loc] = max(p[1] for p in begun)
+            win.starts[loc] = pd.Timestamp.max.normalize()     # no day is in the test
+            continue
+        start, end, _ = now[-1] if now else x[0]
+        if start > pd.Timestamp.min:
+            win.starts[loc] = start
+        if end < pd.Timestamp.max:
+            win.ends[loc] = end
+
+
+def last_test_day(v: pd.DataFrame, win: Window) -> pd.Timestamp | None:
+    """The day to monitor instead of the last one when no station is in test any more: the last
+    day of the batches that finished. None when there is something to monitor."""
+    ends = [win.finished[l] for l in _active_locations(v, Window(win.start, win.end, win.days)) if l in win.finished]
+    return max(ends) if ends and not _active_locations(v, win) else None
+
+
+def test_window(v: pd.DataFrame, days, end_date=None, test_dates=None, start_dates=None) -> tuple[Window, bool]:
+    """The window with the batches in it, and whether it was moved back to the last test day."""
+    periods = _periods(test_dates, start_dates)
+    win = monitor_window(v, days, end_date)
+    _set_periods(win, periods)
+    day = last_test_day(v, win)
+    if day is None:
+        return win, False
+    win = monitor_window(v, days, day)
+    _set_periods(win, periods)
+    return win, True
 
 
 def monitor_window(visits: pd.DataFrame, days, end_date) -> Window:
@@ -702,7 +771,8 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
                 low_feed_kg: float = 0.5, max_unidentified_pct: float = 5,
                 max_feed_drop_pct: float = 30, iqr_k: float = 1.5,
                 station: str | None = None, time_zone: str = "local",
-                verbose: int = 1, station_width: int = 2, start_dates: dict | None = None) -> Monitor:
+                verbose: int = 1, station_width: int = 2, start_dates: dict | None = None,
+                test_dates: dict | None = None) -> Monitor:
     """Monitor the stations over the last days.
 
     Prepare the visits once, compute the daily tables of the monitoring
@@ -746,6 +816,13 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
             monitored. A list of dates (batches that followed each other in
             the station): the last one up to ``end_date`` counts. Stations not
             in the dict: the whole window.
+        test_dates: First and last test day of stations, e.g.
+            ``{"101": ("2024-05-20", "2024-08-31")}``, or a list of such pairs
+            for batches that followed each other in the station; ``None`` for a
+            day that is not set. Only the days from the first to the last test
+            day are used. A station whose test ended before ``end_date`` is
+            not monitored and gives no alerts; when the tests of all stations
+            have ended, the window ends on the last test day.
 
     Returns:
         A [Monitor][tidypptsdm.Monitor] with the tables ``stations``,
@@ -772,13 +849,19 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
         max_feed_drop_pct = _check_number(max_feed_drop_pct, "max_feed_drop_pct")
         iqr_k = _check_number(iqr_k, "iqr_k")
         v = as_visits(data, station, verbose, time_zone)
-        win = monitor_window(v, days, end_date)
-        win.starts = resolve_starts(start_dates, win.end)
-        later = {l: d for l, d in win.starts.items() if d > win.end}
-        waiting = [l for l in _active_locations(v, Window(win.start, win.end, win.days)) if l in later]
+        win, moved_back = test_window(v, days, end_date, test_dates, start_dates)
+        known = _active_locations(v, Window(win.start, win.end, win.days))
+        finished = [l for l in known if l in win.finished]
+        waiting = [l for l in known if l not in win.finished and l in win.starts and win.starts[l] > win.end]
         st_type = v.attrs.get("station") or ""
         msg(f"Monitoring {st_type.upper()} stations: {_fmt_date(win.start)} to "
             f"{_fmt_date(win.end)} ({plural(win.days, 'day')})", "h1")
+        if moved_back:
+            msg(f"All stations have finished their test: monitoring up to the last test day {_fmt_date(win.end)}", "info")
+        if win.end in win.ends.values() and not _active_locations(v, win):
+            raise Abort(f"No station to monitor: no data up to the last test day {_fmt_date(win.end)}.")
+        if finished:
+            msg(f"{plural(len(finished), 'station')} finished the test before {_fmt_date(win.end)}: {', '.join(finished)}", "info")
         if waiting:
             text = f"{plural(len(waiting), 'station')} not yet in test on {_fmt_date(win.end)}: {', '.join(waiting)}"
             if not _active_locations(v, win):
@@ -799,8 +882,9 @@ def run_monitor(data, days: int = 7, end_date=None, house_width: int | None = No
             house_width=house_width, station_width=station_width, low_feed_kg=low_feed_kg,
             max_unidentified_pct=max_unidentified_pct, max_feed_drop_pct=max_feed_drop_pct,
             iqr_k=iqr_k, start_dates={l: d for l, d in win.starts.items() if l in set(stations["location"])},
-            created=pd.Timestamp.now(),
-            data_last_date=v["date"].max(), stale_note=_stale_note(v, end_date)),
+            end_dates={l: d for l, d in win.ends.items() if l in set(stations["location"])},
+            finished=dict(win.finished), created=pd.Timestamp.now(),
+            data_last_date=v["date"].max(), stale_note="" if moved_back else _stale_note(v, end_date)),
                       moves=_moves_table(v, win), seen=_sightings(v, win))
         if mon.settings["stale_note"]:
             msg(mon.settings["stale_note"], "warning")

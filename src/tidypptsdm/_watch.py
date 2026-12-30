@@ -365,6 +365,9 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     new_tags = _new_tags(mon, {t for t in retags.tags if retags.now(t) != t} | removed)
     # a registered tag is not new, but the pig can lose that one as well
     new_tags = new_tags[~new_tags["new"].isin(retags.tags)].reset_index(drop=True)
+    # nor are the pigs that come after the test, or that left with it
+    finished = s.get("finished") or {}
+    new_tags = new_tags[~(new_tags["location"].isin(finished) | new_tags["old_location"].isin(finished))].reset_index(drop=True)
     by_old = new_tags.groupby("old")["new"].agg(lambda t: "、".join(t)).to_dict()
     lost = _lost_tags(mon, {p: m for p, m in missing.items() if p not in maybe and p not in by_old})
 
