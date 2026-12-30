@@ -368,7 +368,8 @@ class App:
         if res is None:
             self.q.put(("done", False, None, None, 0, 0))
         else:
-            a = res["watch"].alerts
+            from ._watch import listed
+            a = listed(res["watch"].alerts)      # as many as the report lists
             a = a[a["level"] != "absent"]
             self.q.put(("done", True, res["report"], res["folder"], len(a),
                         int((a["level"] == "danger").sum())))
