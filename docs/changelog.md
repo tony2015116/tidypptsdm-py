@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.5.1
+
+供 [tidyppt-station](https://github.com/tony2015116/tidyppt-station) 使用；tidypptsdm 自己的界面、命令行和 Python 函数不变。
+
+- 某台测定站当天的导出文件没有下载到时，报告写“数据没下载到”（警告），不再报成“全天没有访问”（严重）。
+
 ## 1.5.0
 
 供 [tidyppt-station](https://github.com/tony2015116/tidyppt-station) 的“导出合并数据…”使用；tidypptsdm 自己的界面、命令行和 Python 函数不变。

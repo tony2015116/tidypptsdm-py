@@ -288,7 +288,7 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
             out.append((f"   · 另有 {len(danger) - MAX_LISTED} 条，见报告首页", "bad"))
     if len(warning):
         parts = []
-        for typ, word in (("station_gap", "长时间没有记录"), ("unidentified", "未识别过多"),
+        for typ, word in (("station_not_downloaded", "数据没下载到"), ("station_gap", "长时间没有记录"), ("unidentified", "未识别过多"),
                           ("feed_drop", "头均采食下降")):
             x = warning.loc[warning["type"] == typ, "location"]
             if len(x):
@@ -323,10 +323,10 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
 
 def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
            station: str | None = None, time_zone: str = "local", pig_drop_pct: float = 50,
-           **monitor_args) -> dict | None:
+           not_downloaded=None, **monitor_args) -> dict | None:
     """Run the monitor as ``monitor_to_folder()`` does and write the run in
     Chinese to ``sink``. Returns the same dict, or None when it failed (the
-    reason is in the lines)."""
+    reason is in the lines). ``not_downloaded``: see ``watch()``."""
     from ._monitor import run_monitor
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
@@ -377,7 +377,7 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
             del v
             s = mon.settings
             w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
-                      retags=retags)
+                      retags=retags, not_downloaded=not_downloaded)
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
                  + (f"，其中 {n_later} 台从开始测定日期算起"
                     if (n_later := sum(d > s["start_date"] for d in s["start_dates"].values())) else "")
