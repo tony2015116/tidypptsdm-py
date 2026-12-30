@@ -18,7 +18,7 @@ from ._monitor import Monitor, _fmt_date, _pick_locations
 from ._report import _esc, _link, _num, _table
 from ._version import __version__
 from ._retag import RETAG_FILE
-from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new
+from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new, listed
 from ._zh import _pigs_today
 
 STATUS_ZH = {"ok": "正常", "low_feed": "低采食", "no_visit": "未访问", "feed_drop": "采食骤降",
@@ -63,7 +63,7 @@ def _pig_alerts(a: pd.DataFrame, page_of: dict, link: bool = True) -> str:
 
 
 def _todo(w: Watch, page_of: dict, out_hint: str) -> str:
-    a = w.alerts[w.alerts["location"].isin(page_of)]
+    a = listed(w.alerts[w.alerts["location"].isin(page_of)])
     st = a[a["responder"].isna()]
     pig = a[a["responder"].notna() & (a["level"] != "absent")]
     gone = a[a["type"] == "pig_absent"]
@@ -244,8 +244,8 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
     per_pig = (float((last["feed_per_pig_kg"].fillna(0) * last["n_pigs"]).sum()) / np_total
                if np_total > 0 else np.nan)
     n_check = int(a.loc[a["responder"].isna() & (a["level"] != "absent"), "location"].nunique())
-    danger = int((a["level"] == "danger").sum())
-    warning = int((a["level"] == "warning").sum())
+    shown = listed(a)["level"]        # as in the list above them
+    danger, warning = int((shown == "danger").sum()), int((shown == "warning").sum())
     cards = ('<div class="cards">'
              + _card("测定站", len(locs), f'<span class="warn">{n_check} 台需要检查</span>' if n_check
                      else "都在正常记录")
@@ -271,6 +271,8 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
         "个体采食骤降": f"比这头猪前几天的平均低 {w.pig_drop_pct:g}% 以上" if w.pig_drop_pct > 0 else "不检查",
         "未识别访问": f"超过 {s['max_unidentified_pct']:g}% 报警",
         "测定站采食下降": f"头均采食比前几天平均低 {s['max_feed_drop_pct']:g}% 以上",
+        "停机": f"连续 {w.stop_hours:g} 小时以上没有记录，而平时这段时间有 10 次以上访问" if w.stop_hours > 0 else "不检查",
+        "体重秤异常": f"站上七成以上的猪一起偏高或偏低，中位数 {w.scale_pct:g}% 以上（连续两天时 {0.75 * w.scale_pct:g}%）" if w.scale_pct > 0 else "不检查",
         "体重异常值": f"Tukey 法，k = {s['iqr_k']:g}",
         "栋": f"测定站编号的前 {hw} 位" if hw else f"测定站编号去掉最后 {sw} 位（站号）",
         "换耳标登记": RETAG_FILE + "（结果文件夹里）",
