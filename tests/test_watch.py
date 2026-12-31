@@ -123,8 +123,9 @@ def test_a_removed_tag_on_a_new_pig_is_watched_again(v, pigs101, tmp_path):
     p1 = pigs101[0]
     x = v[~((v["responder"] == p1) & (v["date"] >= DAY))]        # did not come on the last day
     f = tmp_path / _watch.REMOVED_FILE
+    long_ago = DAY - pd.Timedelta(days=30)      # strftime cannot write 年 on every Windows
     for line, watched in ((f"{p1} {DAY - pd.Timedelta(days=30):%Y-%m-%d} 淘汰", True),
-                          (f"{p1}，{DAY - pd.Timedelta(days=30):%Y年%m月%d日}", True),
+                          (f"{p1}，{long_ago.year}年{long_ago.month}月{long_ago.day}日", True),
                           (f"{p1} {DAY - pd.Timedelta(days=2):%Y%m%d}", False),       # came once after it: that day's visits
                           (f"{p1} 淘汰", False),
                           (f"{p1} {DAY - pd.Timedelta(days=30):%Y/%m/%d}\n{p1} {DAY - pd.Timedelta(days=1):%Y-%m-%d}", False)):
