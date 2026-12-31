@@ -389,7 +389,7 @@ class App:
 
     def edit_removed(self) -> None:
         from ._watch import ensure_removed_file
-        self._edit_list("离场猪名单", ensure_removed_file, "每行写一个耳标号")
+        self._edit_list("离场猪名单", ensure_removed_file, "每行写一个耳标号和离场日期")
 
     def edit_retags(self) -> None:
         from ._retag import ensure_retag_file
