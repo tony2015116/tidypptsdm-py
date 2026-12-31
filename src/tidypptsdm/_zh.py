@@ -271,6 +271,18 @@ def _pigs_today(mon) -> int:
     return int(v.loc[(v["date"] == mon.settings["end_date"]) & v["identified"], "responder"].nunique())
 
 
+def removed_notes(w) -> list[str]:
+    """What to know about the list of removed pigs."""
+    out = []
+    if w.tags_again:
+        some = "、".join(f"{tag}（{_date(day)} 离场）" for tag, day in list(w.tags_again.items())[:MAX_LISTED])
+        out.append(f"离场名单上的耳标 {some}{f' 等 {len(w.tags_again)} 个' if len(w.tags_again) > MAX_LISTED else ''}"
+                   "离场后又连续来采食，按新猪监控，照常报警")
+    if w.undated:
+        out.append(f"离场名单上的耳标 {_ids(w.undated)} 没写离场日期，当天还来采食，现在不报警。如果给了新猪，请在名单里补上离场日期")
+    return out
+
+
 def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None]]:
     from ._watch import alert_text, listed
     s = mon.settings
@@ -324,6 +336,7 @@ def _conclusion(mon, w, looked_back: bool = False) -> list[tuple[str, str | None
         out.append((f"⚠ 换耳标.txt：{text}", "warn"))
     if w.removed:
         out.append((f"ℹ 离场名单上有 {len(w.removed)} 头猪，其中 {w.removed_found} 头在本次数据中，已不报警", None))
+    out += [(f"ℹ {text}", None) for text in removed_notes(w)]
     if w.behind_days > 1 and not looked_back:
         out.append((f"⚠ 最新数据是 {w.behind_days} 天前（{_date(s['data_last_date'])}）的。"
                     "如果是每天的监控，请检查测定站的导出文件是否更新。", "warn"))
@@ -339,7 +352,9 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
     from ._monitor import run_monitor, test_window
     from ._prep import prep_visits
     from ._report_zh import write_report_zh
-    from ._watch import choose_end_date, read_removed, watch
+    import pandas as pd
+
+    from ._watch import choose_end_date, read_removed_days, watch
     from ._retag import read_retags
     from ._cache import FOLDER, _identified, read_window
     from ._station import resolve_files
@@ -393,8 +408,9 @@ def run_zh(data, out_dir, sink: Sink, format: str = "xlsx",
                 end_note = f"所有测定站都已经结测，监控到最后的结测日期 {_date(win.end)}"
             mon = run_monitor(v, verbose=0, **monitor_args)
             s = mon.settings
-            w = watch(mon, removed=read_removed(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
-                      retags=retags, not_downloaded=not_downloaded, stop_hours=stop_hours, scale_pct=scale_pct, history=v)
+            w = watch(mon, removed=read_removed_days(out_dir), pig_drop_pct=pig_drop_pct, end_note=end_note,
+                      retags=retags, not_downloaded=not_downloaded, stop_hours=stop_hours, scale_pct=scale_pct, history=v,
+                      expected=None if looked_back or tested else pd.Timestamp.now().normalize() - pd.Timedelta(days=1))
             del v
             done(f"{_date(s['start_date'])} 至 {_date(s['end_date'])}，{s['days']} 天"
                  + (f"，其中 {n_later} 台从始测日期算起"

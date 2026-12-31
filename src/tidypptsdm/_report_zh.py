@@ -19,7 +19,7 @@ from ._report import _esc, _link, _num, _table
 from ._version import __version__
 from ._retag import RETAG_FILE
 from ._watch import LEVEL_ZH, REMOVED_FILE, TYPE_ZH, Watch, is_new, listed
-from ._zh import _pigs_today
+from ._zh import _pigs_today, removed_notes
 
 STATUS_ZH = {"ok": "正常", "low_feed": "低采食", "no_visit": "未访问", "feed_drop": "采食骤降",
              "absent": "长期未访问", "removed": "已离场", "station_off": "站停止记录", "not_downloaded": "数据没下载到", "danger": "严重", "warning": "警告",
@@ -45,7 +45,8 @@ def _level(a) -> str:
 def _station_alerts(a: pd.DataFrame, page_of: dict, link: bool = True) -> str:
     rows = []
     for _, r in a.iterrows():
-        st = _link(r["location"], page_of) if link else _esc(r["location"])
+        # "301 等 5 台" (stations that stopped together) has no page of its own
+        st = _link(r["location"], page_of) if link and r["location"] in page_of else _esc(r["location"])
         rows.append(f'<tr><td>{_level(r)}{_since(r)}</td><td class="id">{st}</td>'
                     f'<td>{_esc(TYPE_ZH[r["type"]])}</td><td class="note">{_esc(r["message"])}</td></tr>')
     return _table("<th>级别</th><th>测定站</th><th>情况</th><th>说明</th>", rows)
@@ -237,6 +238,7 @@ def _html(mon: Monitor, w: Watch, locs: list[str], looked_back: bool) -> str:
                        "如果是每天的监控，请检查测定站的导出文件是否更新。</p>")
     if w.removed:
         banners.append(f'<p class="banner">离场名单上有 {len(w.removed)} 头猪，其中 {w.removed_found} 头在本次数据中，已不报警。</p>')
+    banners += [f'<p class="banner">{_esc(text)}。</p>' for text in removed_notes(w)]
 
     vis = int(last["n_visits"].sum())
     unid = int(last["n_unidentified"].sum())

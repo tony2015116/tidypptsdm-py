@@ -11,9 +11,10 @@ desktop app is read every morning by the people in the barn, so it adds:
 * each alert says whether it is new or since how many days it lasts; pigs
   that have not come for more than ``gone_days`` days are listed apart
   ("long absent": dead, culled or moved?), and pigs on the list of removed
-  pigs are left out;
+  pigs are left out, until the tag is seen again after the day of removal: then a new pig has it;
 * a station without visits whose export of that day could not be downloaded (tidyppt-station
-  knows) is not called a stopped station: nobody knows whether it recorded;
+  knows) is not called a stopped station: nobody knows whether it recorded. When that is so
+  for all stations, the last day that has data is shown, and an alert says so;
 * a pig that eats much less than on its own earlier days is an alert
   (``pig_drop_pct``), and the feed drop of a station compares the feed per
   pig, so that fewer pigs do not look like a drop;
@@ -61,11 +62,13 @@ TYPE_ZH = {"station_down": "全天没有访问", "station_not_downloaded": "数�
 LEVEL_ZH = {"danger": "严重", "warning": "警告", "absent": "待确认"}
 
 TEMPLATE = """# 离场猪名单：已经死亡、淘汰或转出测定栏的猪
-# 每行一个耳标号，后面可以写日期和原因，例如：
+# 每行一个耳标号，后面写离场日期和原因，例如：
 # 414707  2025-11-20 淘汰
-# 名单上的猪不再报警。以 # 开头的行不读取。
+# 名单上的猪不再报警。请写上日期：耳标以后给新猪用时，新猪照常报警。以 # 开头的行不读取。
 """
 
+
+BACK_DAYS = 2              # days with visits after the day of removal: the tag is on another pig
 
 NEW_TAG_COLS = ["new", "location", "first", "old", "old_location", "last", "weight_old", "weight_new", "days"]
 
@@ -78,6 +81,8 @@ class Watch:
     behind_days: int = 0                  # days between the last data and today
     removed: set[str] = field(default_factory=set)
     removed_found: int = 0                # removed pigs that are in the data of the window
+    tags_again: dict = field(default_factory=dict)  # tag -> day of removal: it is on another pig now
+    undated: list = field(default_factory=list)     # removed without a day, but it came on the last day
     affected: dict = field(default_factory=dict)   # stopped/down station -> pigs on it
     not_downloaded: set[str] = field(default_factory=set)   # of these, the stations without the day's export
     pig_drop_pct: float = PIG_DROP_PCT
@@ -113,18 +118,34 @@ def removed_file(out_dir) -> Path:
 
 def read_removed(out_dir) -> set[str]:
     """Ear tags in ``<out_dir>/离场猪.txt`` (first word of each line; ``#`` starts a comment)."""
+    return set(read_removed_days(out_dir))
+
+
+def _day_in(text: str) -> pd.Timestamp | None:
+    """The first date in ``text``: 2025-11-20, 2025/11/20, 2025年11月20日 or 20251120."""
+    m = re.search(r"(?<!\d)(20\d\d)(?:[-/.年](\d{1,2})[-/.月](\d{1,2})|(\d\d)(\d\d))(?!\d)", text)
+    try:
+        return pd.Timestamp(int(m[1]), int(m[2] or m[4]), int(m[3] or m[5])) if m else None
+    except ValueError:
+        return None
+
+
+def read_removed_days(out_dir) -> dict[str, pd.Timestamp | None]:
+    """The ear tags of the list and the day of removal, the latest one when a tag is there twice."""
     f = removed_file(out_dir)
     if not f.exists():
-        return set()
+        return {}
     try:
         text = f.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         text = f.read_text(encoding="gb18030")
-    out = set()
+    out: dict[str, pd.Timestamp | None] = {}
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
-            out.add(re.split(r"[\s,，;；\t]+", line)[0])
+            tag, *rest = re.split(r"[\s,，;；\t]+", line, maxsplit=1)
+            days = [d for d in (out.get(tag), _day_in(rest[0]) if rest else None) if d is not None]
+            out[tag] = max(days, default=None)
     return out
 
 
@@ -295,24 +316,42 @@ def _came_from(mon: Monitor) -> dict[str, str]:
 
 # ---- the alerts ------------------------------------------------------------------------------
 
-def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = PIG_DROP_PCT,
+def _back_again(removed: dict, visits: pd.DataFrame) -> dict:
+    """Of the removed tags, those that came on BACK_DAYS days or more after the day of removal."""
+    dated = {tag: day for tag, day in removed.items() if day is not None}
+    v = visits.loc[visits["responder"].isin(dated), ["responder", "date"]].drop_duplicates()
+    n = v[v["date"] > v["responder"].map(dated).astype("datetime64[ns]")].groupby("responder").size()
+    return {tag: dated[tag] for tag in n.index[n >= BACK_DAYS]}
+
+
+def watch(mon: Monitor, removed: set[str] | dict | None = None, pig_drop_pct: float = PIG_DROP_PCT,
           gone_days: int = GONE_DAYS, end_note: str = "",
           retags: Retags | None = None, not_downloaded=None, stop_hours: float = STOP_HOURS,
-          scale_pct: float = SCALE_PCT, history: pd.DataFrame | None = None) -> Watch:
-    """``not_downloaded(station, day)``: True when the export of that day is known to be missing.
+          scale_pct: float = SCALE_PCT, history: pd.DataFrame | None = None,
+          expected: pd.Timestamp | None = None) -> Watch:
+    """``removed``: tags, or {tag: day of removal or None}.
+    ``not_downloaded(station, day)``: True when the export of that day is known to be missing,
+    False when it is known to be there, None when nobody knows.
+    ``expected``: the day that should be in the data (yesterday), when that is to be checked.
     ``stop_hours``, ``scale_pct``: see ``_device``; 0 = not checked. ``history``: the visits with
     the weeks before the window, which the scale needs; without it those of the window."""
     s = mon.settings
     end = s["end_date"]
     retags = retags or Retags()
-    removed = {retags.now(r) for r in removed or ()}
+    listed_days = removed if isinstance(removed, dict) else dict.fromkeys(removed or ())
+    listed_days = {retags.now(r): day for r, day in listed_days.items()}
     rows: list[dict] = []
     st = mon.stations.sort_values(["location", "date"])
     pig_sum = mon.pig_summary
-    pigs_at = pig_sum[~pig_sum["responder"].isin(removed)].groupby("location").size()
-    affected: dict = {}
     vis = mon.visits[mon.visits["identified"]]
     today = vis[vis["date"] == end]
+    seen = vis if history is None else history[history["identified"] & (history["date"] <= end)]
+    again = _back_again(listed_days, seen)
+    removed = set(listed_days) - set(again)
+    came = set(today["responder"])
+    undated = natural_order(r for r in removed if listed_days[r] is None and r in came)
+    pigs_at = pig_sum[~pig_sum["responder"].isin(removed)].groupby("location").size()
+    affected: dict = {}
     now = dict(zip(pig_sum["responder"], pig_sum["location"])) | dict(zip(mon.moves["responder"], mon.moves["location"]))
     last_day = vis.groupby("responder")["date"].max()
     came_from = _came_from(mon)
@@ -357,6 +396,22 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
                 continue
             add("danger", "station_down", loc, "全天没有访问" + (f"（站上 {n} 头猪）" if n else "")
                 + (f"，已连续 {d} 天" if d > 1 else ""), 0, d)
+    # nothing at all of the day that is expected: the last day with data is shown instead
+    if expected is not None and not_downloaded and s["data_last_date"] < expected:
+        ends = s.get("end_dates") or {}
+        here = [l for l in st.loc[st["date"] == end, "location"].unique()
+                if l not in silent and l not in emptied and ends.get(l, expected) >= expected]
+        state = {l: not_downloaded(l, expected) for l in here}
+        d = (expected - s["data_last_date"]).days
+        for level, typ, what, text in (
+                ("warning", "station_not_downloaded", True, "的数据没有下载到，不知道测定站是否正常。这里仍是 {} 的结果，补下后重新监控"),
+                ("danger", "station_down", False, "全天没有访问，这里仍是 {} 的结果：检查电源、网络和设备")):
+            locs = [l for l in here if state[l] is what]
+            text = f"{expected:%Y-%m-%d} " + text.format(f"{end:%Y-%m-%d}") + (f"（已连续 {d} 天）" if d > 1 else "")
+            group = (f"{natural_order(locs)[0]} 等 {len(locs)} 台", f"{_numbers(locs)} 共 {len(locs)} 台：{text}") \
+                if len(locs) > 1 else (None, None)
+            for l in locs:
+                add(level, typ, l, text, 0, d, group=group)
     # the last day of an export made that day ends with the last visit of all stations, not at midnight
     last = mon.visits.loc[mon.visits["date"] == end, "entry_time"].max() if s["data_last_date"] == end else pd.NaT
     until = last if pd.notna(last) and last.hour < LAST_DAY_UNTIL else None
@@ -511,7 +566,7 @@ def watch(mon: Monitor, removed: set[str] | None = None, pig_drop_pct: float = P
     behind = (pd.Timestamp(_dt.date.today()) - s["data_last_date"]).days if pd.notna(s["data_last_date"]) else 0
     found = int(pig_sum["responder"].isin(removed).sum())
     return Watch(alerts=out, end_note=end_note, behind_days=int(behind), removed=removed,
-                 removed_found=found, affected=affected, not_downloaded=no_file, pig_drop_pct=pig_drop_pct,
+                 removed_found=found, tags_again=again, undated=undated, affected=affected, not_downloaded=no_file, pig_drop_pct=pig_drop_pct,
                  stop_hours=stop_hours, scale_pct=scale_pct,
                  retags=retags, retag_problems=list(retags.problems), new_tags=new_tags, came_from=came_from)
 

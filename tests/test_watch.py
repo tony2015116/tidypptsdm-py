@@ -5,6 +5,7 @@ import pytest
 
 import tidypptsdm as tp
 from tidypptsdm import _watch
+from tidypptsdm import _zh
 from tidypptsdm._watch import alert_text, choose_end_date, read_removed, watch
 
 
@@ -116,3 +117,20 @@ def test_report_of_the_app_is_chinese_and_package_stays_english(v, tmp_path):
     assert "{{" not in html and [p.name for p in f.parent.iterdir()] == ["index.html"]
     en = tp.write_monitor_report(mon, tmp_path / "en", workers=1, dpi=40, verbose=0).read_text(encoding="utf-8")
     assert "今日待办" not in en and "Overview" in en
+
+
+def test_a_removed_tag_on_a_new_pig_is_watched_again(v, pigs101, tmp_path):
+    p1 = pigs101[0]
+    x = v[~((v["responder"] == p1) & (v["date"] >= DAY))]        # did not come on the last day
+    f = tmp_path / _watch.REMOVED_FILE
+    for line, watched in ((f"{p1} {DAY - pd.Timedelta(days=30):%Y-%m-%d} 淘汰", True),
+                          (f"{p1}，{DAY - pd.Timedelta(days=30):%Y年%m月%d日}", True),
+                          (f"{p1} {DAY - pd.Timedelta(days=2):%Y%m%d}", False),       # came once after it: that day's visits
+                          (f"{p1} 淘汰", False),
+                          (f"{p1} {DAY - pd.Timedelta(days=30):%Y/%m/%d}\n{p1} {DAY - pd.Timedelta(days=1):%Y-%m-%d}", False)):
+        f.write_text(line, encoding="utf-8")
+        w = watch(mon_of(x), removed=_watch.read_removed_days(tmp_path))
+        assert (p1 in set(w.alerts["responder"])) == watched == (p1 in w.tags_again), line
+    w = watch(mon_of(v), removed={p1: None})
+    assert w.undated == [p1] and p1 not in set(w.alerts["responder"])
+    assert any(p1 in text for text in _zh.removed_notes(w))

@@ -7,6 +7,7 @@ import tidypptsdm as tp
 from tidypptsdm._charts import chart_data
 from tidypptsdm._report_zh import write_report_zh
 from tidypptsdm._retag import Retags, ensure_retag_file, parse_retags, read_retags
+from tidypptsdm import _watch
 from tidypptsdm._watch import watch
 from tidypptsdm._zh import ListSink, run_zh
 
@@ -285,6 +286,32 @@ def test_the_report_says_that_an_export_is_missing(raw, tmp_path):
     data.mkdir()
     raw[~((raw["location"] == "101") & (when(raw) >= END - D)) & (when(raw) < END)].to_csv(data / "a.csv", index=False)
     sink = ListSink()
-    out = run_zh(data, tmp_path / "out", sink, not_downloaded=lambda loc, day: loc == "101")
+    out = run_zh(data, tmp_path / "out", sink, not_downloaded=lambda loc, day: loc == "101" or None)
     assert "数据没下载到 1 台（101）" in sink.text and "全天没有访问" not in sink.text
     assert "数据没下载到" in out["report"].read_text(encoding="utf-8")
+
+
+def test_no_station_has_the_day_that_is_expected(raw):
+    mon, _ = monitor(raw)
+    last = mon.settings["data_last_date"]
+    none = lambda loc, day: True  # noqa: E731
+    assert not len(watch(mon, not_downloaded=none, expected=last).alerts.query("type == 'station_not_downloaded'"))
+    for state, typ, level in ((True, "station_not_downloaded", "warning"), (False, "station_down", "danger")):
+        a = watch(mon, not_downloaded=lambda loc, day: state, expected=last + 2 * D).alerts
+        a = _watch.listed(a[a["type"] == typ])
+        assert len(a) == 1 and a["level"].iloc[0] == level and a["days"].iloc[0] == 2
+        assert " 等 " in a["location"].iloc[0] and "已连续 2 天" in a["message"].iloc[0]
+    a = watch(mon, not_downloaded=lambda loc, day: None, expected=last + D).alerts      # nobody knows
+    assert not a["type"].isin(["station_not_downloaded", "station_down"]).any()
+
+
+def test_the_report_has_stations_that_stopped_together(raw, tmp_path):
+    t, noon = when(raw), END - D + pd.Timedelta(hours=9)
+    x = raw[(t < noon) | ((t >= noon + pd.Timedelta(hours=6)) & (t < END))]
+    data = tmp_path / "data"
+    data.mkdir()
+    for n in (0, 100):
+        x.assign(location=(x["location"].astype(int) + n).astype(str),
+                 responder=x["responder"].astype(str) + str(n)).to_csv(data / f"{n}.csv", index=False)
+    out = run_zh(data, tmp_path / "out", ListSink())
+    assert out and "101 等 4 台" in out["report"].read_text(encoding="utf-8")
